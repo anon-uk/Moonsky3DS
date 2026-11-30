@@ -17,7 +17,7 @@ Option:
   EnableCompress          : true
   FreeProductCode         : true
   EnableCrypt             : false
-  MediaFootPadding        : true
+  MediaFootPadding        : false
 
 AccessControlInfo:
   CoreVersion             : 2
@@ -26,7 +26,10 @@ AccessControlInfo:
   ReleaseKernelMinor      : "33"
   UseExtSaveData          : false
   FileSystemAccess:
+    - CategoryFileSystemTool
     - DirectSdmc
+    - DirectSdmcWrite
+
   MemoryType              : Application
   SystemMode              : 64MB
   SystemModeExt           : 124MB
@@ -36,6 +39,7 @@ AccessControlInfo:
   MaxCpu                  : 0x9E
   CpuSpeed                : 804MHz
   EnableL2Cache           : true
+  CanAccessCore2          : true
   DisableDebug            : false
   EnableForceDebug        : false
   CanWriteSharedPage      : true
@@ -47,6 +51,12 @@ AccessControlInfo:
   SpecialMemoryArrange    : true
   HandleTableSize         : 0x200
   ResourceLimitCategory   : APPLICATION
+
+  # Critical virtual mappings: VRAM read for aptConvertScreenForCapture (swkbd/HOME) & DSP memory
+  IORegisterMapping:
+    - 1ff00000-1ff7ffff
+  MemoryMapping:
+    - 1f000000-1f5fffff:r
 
   SystemCallAccess:
     ArbitrateAddress      : 34
@@ -67,10 +77,13 @@ AccessControlInfo:
     DuplicateHandle       : 39
     ExitProcess           : 3
     ExitThread            : 9
+    GetCurrentProcessorNumber: 17
+    GetHandleInfo         : 41
     GetMemoryInfo         : 43
     GetProcessId          : 53
     GetProcessIdOfThread  : 54
     GetProcessIdealProcessor: 6
+    GetProcessInfo        : 43
     GetProcessList        : 65
     GetResourceLimit      : 56
     GetResourceLimitCurrentValues: 58
@@ -80,12 +93,17 @@ AccessControlInfo:
     GetThreadContext      : 59
     GetThreadId           : 55
     GetThreadIdealProcessor: 15
+    GetThreadInfo         : 44
     GetThreadPriority     : 11
     MapMemoryBlock        : 31
     OutputDebugString     : 61
     QueryMemory           : 2
     ReleaseMutex          : 20
     ReleaseSemaphore      : 22
+    SendSyncRequest1      : 46
+    SendSyncRequest2      : 47
+    SendSyncRequest3      : 48
+    SendSyncRequest4      : 49
     SendSyncRequest       : 50
     SetThreadPriority     : 12
     SetTimer              : 27
@@ -98,6 +116,7 @@ AccessControlInfo:
   ServiceAccessControl:
     - APT:U
     - ac:u
+    - am:net
     - cfg:u
     - dsp::DSP
     - fs:USER
@@ -111,16 +130,18 @@ AccessControlInfo:
     - ssl:C
 
 SystemControlInfo:
-  SaveDataSize            : 0K
-  RemasterVersion         : 0
+  SaveDataSize            : 0KB
+  RemasterVersion         : 1
   StackSize               : 0x40000
   Dependency:
     ac                    : 0x0004013000002402L
+    am                    : 0x0004013000001502L
     cfg                   : 0x0004013000001702L
     dsp                   : 0x0004013000001a02L
     gsp                   : 0x0004013000001c02L
     hid                   : 0x0004013000001d02L
     http                  : 0x0004013000002902L
+    ir                    : 0x0004013000003302L
     ndm                   : 0x0004013000002b02L
     ptm                   : 0x0004013000002202L
     soc                   : 0x0004013000002e02L

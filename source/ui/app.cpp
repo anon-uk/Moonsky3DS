@@ -35,6 +35,7 @@ bool MoonskyApp::init() {
 
     client_.setOnSessionUpdated([this](const Session& updated) {
         worker_.postToMain([this, updated]() {
+            uiSession_ = updated;
             bool found = false;
             for (auto& acc : accounts_) {
                 if (acc.did == updated.did) {
@@ -62,6 +63,7 @@ bool MoonskyApp::init() {
     bool resumed = false;
     for (size_t i = 0; i < accounts_.size(); ++i) {
         if (accounts_[i].active && accounts_[i].isValid()) {
+            uiSession_ = accounts_[i];
             client_.setSession(accounts_[i]);
             onLoginSuccess(accounts_[i]);
             resumed = true;
@@ -71,6 +73,9 @@ bool MoonskyApp::init() {
     if (!resumed) {
         resetToScreen(AppScreen::Login);
     }
+
+    // Silently check GitHub Releases for app updates in the background
+    checkForAppUpdate(true);
     return true;
 }
 
@@ -268,6 +273,7 @@ void MoonskyApp::rebuildHomeFeeds() {
 }
 
 void MoonskyApp::onLoginSuccess(const Session& s) {
+    uiSession_ = s;
     activeTab_ = MainTab::Home;
     navIndicator_.snap(0.0f);
     resetToScreen(AppScreen::MainTabs);
@@ -282,7 +288,7 @@ void MoonskyApp::onLoginSuccess(const Session& s) {
 
 void MoonskyApp::performLogin() {
     if (loginIdent_.empty() || loginPass_.empty()) {
-        snackbar_.show("Enter handle/email and app password", true);
+        snackbar_.show("Enter your email/handle and password", true);
         return;
     }
     loading_ = true;
@@ -302,6 +308,13 @@ void MoonskyApp::performLogin() {
                 loginPass_.clear();
                 login2fa_.clear();
                 onLoginSuccess(s);
+            } else if (err.find("AuthFactorTokenRequired") != std::string::npos) {
+                // Automatically advance to dedicated 2FA verification page!
+                login2fa_.clear();
+                if (currentScreen() != AppScreen::LoginTwoFactor) {
+                    pushScreen(AppScreen::LoginTwoFactor);
+                }
+                snackbar_.show("Check your email for a 2FA sign-in code");
             } else {
                 snackbar_.show(err.empty() ? "Login failed" : err, true, 4.5f);
             }
@@ -313,6 +326,7 @@ void MoonskyApp::switchAccount(size_t idx) {
     if (idx >= accounts_.size()) return;
     for (size_t i = 0; i < accounts_.size(); ++i) accounts_[i].active = (i == idx);
     saveAccounts();
+    uiSession_ = accounts_[idx];
     client_.setSession(accounts_[idx]);
     homePosts_.clear();
     notifications_.clear();
@@ -322,8 +336,9 @@ void MoonskyApp::switchAccount(size_t idx) {
 }
 
 void MoonskyApp::signOutCurrent() {
-    std::string curDid = client_.session().did;
+    std::string curDid = uiSession_.did;
     worker_.enqueue([this]() { client_.logout(); });
+    uiSession_ = Session{};
     accounts_.erase(std::remove_if(accounts_.begin(), accounts_.end(),
                     [&](const Session& s) { return s.did == curDid; }),
                     accounts_.end());
@@ -1083,12 +1098,12 @@ void MoonskyApp::refreshSdPicker() {
 }
 
 std::string MoonskyApp::moderationWarningFor(const PostView& p) const {
-    auto dec = ModerationEngine::evaluatePost(p, userPrefs_, client_.session().did);
+    auto dec = ModerationEngine::evaluatePost(p, userPrefs_, uiSession_.did);
     return dec.warnPost ? dec.reasonLabel : "";
 }
 
 bool MoonskyApp::shouldFilterPost(const PostView& p) const {
-    auto dec = ModerationEngine::evaluatePost(p, userPrefs_, client_.session().did);
+    auto dec = ModerationEngine::evaluatePost(p, userPrefs_, uiSession_.did);
     if (dec.filterOut) return true;
     if (activeHomeFeedIdx_ == 0) {
         if (userPrefs_.hideReplies && p.isReply()) return true;
@@ -1113,7 +1128,7 @@ void MoonskyApp::switchMainTab(MainTab tab) {
     else if (tab == MainTab::Notifications && notifications_.empty()) fetchNotifications(false);
     else if (tab == MainTab::Profile) {
         viewingOwnProfile_ = true;
-        if (myProfile_.did.empty()) fetchProfile(client_.session().did, true);
+        if (myProfile_.did.empty()) fetchProfile(uiSession_.did, true);
         else {
             viewedProfile_ = myProfile_;
             if (profilePosts_.empty()) fetchProfileContent(false);
@@ -1180,6 +1195,8 @@ void MoonskyApp::update(float dt) {
 
     switch (currentScreen()) {
         case AppScreen::Login: updateLogin(dt, in); break;
+        case AppScreen::LoginOptions: updateLoginOptions(dt, in); break;
+        case AppScreen::LoginTwoFactor: updateLoginTwoFactor(dt, in); break;
         case AppScreen::MainTabs:
             handleMainNavInput(in);
             switch (activeTab_) {
@@ -1203,6 +1220,7 @@ void MoonskyApp::update(float dt) {
         case AppScreen::ActorList: updateActorList(dt, in); break;
         case AppScreen::Moderation: updateModeration(dt, in); break;
         case AppScreen::Settings: updateSettings(dt, in); break;
+        case AppScreen::Updater: updateUpdater(dt, in); break;
         case AppScreen::EditProfile: updateEditProfile(dt, in); break;
         case AppScreen::PostActions: updatePostActions(dt, in); break;
         case AppScreen::ReportSheet: updateReportSheet(dt, in); break;
@@ -1220,6 +1238,8 @@ void MoonskyApp::renderTopScreen() {
 
     switch (scr) {
         case AppScreen::Login: renderLoginTop(); break;
+        case AppScreen::LoginOptions: renderLoginOptionsTop(); break;
+        case AppScreen::LoginTwoFactor: renderLoginTwoFactorTop(); break;
         case AppScreen::MainTabs:
             switch (activeTab_) {
                 case MainTab::Home: renderHomeTop(); break;
@@ -1242,6 +1262,7 @@ void MoonskyApp::renderTopScreen() {
         case AppScreen::ActorList: renderActorListTop(); break;
         case AppScreen::Moderation: renderModerationTop(); break;
         case AppScreen::Settings: renderSettingsTop(); break;
+        case AppScreen::Updater: renderUpdaterTop(); break;
         case AppScreen::EditProfile: renderEditProfileTop(); break;
         default: renderHomeTop(); break;
     }
@@ -1259,8 +1280,18 @@ void MoonskyApp::renderTopScreen() {
 void MoonskyApp::renderBottomScreen() {
     renderer_.beginBottomScreen(theme_.surface);
 
+#ifdef __3DS__
+    float slideX = screenSlide_.value();
+    if (std::fabs(slideX) > 0.25f) {
+        C2D_ViewReset();
+        C2D_ViewTranslate(slideX, 0.0f);
+    }
+#endif
+
     switch (currentScreen()) {
         case AppScreen::Login: renderLoginBottom(); break;
+        case AppScreen::LoginOptions: renderLoginOptionsBottom(); break;
+        case AppScreen::LoginTwoFactor: renderLoginTwoFactorBottom(); break;
         case AppScreen::MainTabs:
             switch (activeTab_) {
                 case MainTab::Home: renderHomeBottom(); break;
@@ -1269,6 +1300,9 @@ void MoonskyApp::renderBottomScreen() {
                 case MainTab::Notifications: renderNotificationsBottom(); break;
                 case MainTab::Profile: renderProfileBottom(); break;
             }
+#ifdef __3DS__
+            C2D_ViewReset();
+#endif
             M3EComponents::drawNavBar(renderer_, theme_, activeTab_, navIndicator_.value(),
                                       unreadNotifCount_, unreadChatCount_);
             break;
@@ -1285,11 +1319,15 @@ void MoonskyApp::renderBottomScreen() {
         case AppScreen::ActorList: renderActorListBottom(); break;
         case AppScreen::Moderation: renderModerationBottom(); break;
         case AppScreen::Settings: renderSettingsBottom(); break;
+        case AppScreen::Updater: renderUpdaterBottom(); break;
         case AppScreen::EditProfile: renderEditProfileBottom(); break;
         case AppScreen::PostActions: renderPostActionsBottom(); break;
         case AppScreen::ReportSheet: renderReportSheetBottom(); break;
     }
 
+#ifdef __3DS__
+    C2D_ViewReset();
+#endif
     renderer_.drawRipple(touchRipple_, theme_.primary);
 }
 

@@ -142,7 +142,7 @@ void MoonskyApp::updateExplore(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderExploreTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Explore & Search", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Explore & Search", uiSession_.handle, isNew3ds_, loading_);
 
     if (exploreSubTab_ == 1 && !searchPosts_.empty()) {
         int idx = std::min<int>(exploreSelectedIdx_, searchPosts_.size() - 1);
@@ -348,7 +348,7 @@ void MoonskyApp::updateChatList(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderChatListTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Direct Messages", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Direct Messages", uiSession_.handle, isNew3ds_, loading_);
     if (convos_.empty()) {
         renderer_.drawIcon(IconType::Chat, Renderer::kTopW * 0.5f, 96.0f, 32.0f, theme_.primary);
         renderer_.drawText(chatSubTab_ == 1 ? "No message requests" : "Your Bluesky DMs",
@@ -361,7 +361,7 @@ void MoonskyApp::renderChatListTop() {
     }
 
     const auto& c = convos_[std::min<int>(chatSelectedIdx_, convos_.size() - 1)];
-    const auto* other = c.otherMember(client_.session().did);
+    const auto* other = c.otherMember(uiSession_.did);
     renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 184.0f, 22.0f, theme_.surfaceContainerLow);
     if (other) {
         M3EComponents::drawAvatar(renderer_, imageCache_, theme_, other->avatar, other->bestName(), 30.0f, 48.0f, 44.0f, true);
@@ -387,7 +387,7 @@ void MoonskyApp::renderChatListBottom() {
     float y = listTop + 4.0f - chatListScroll_.offset();
     for (size_t i = 0; i < convos_.size(); ++i) {
         const auto& c = convos_[i];
-        const auto* other = c.otherMember(client_.session().did);
+        const auto* other = c.otherMember(uiSession_.did);
         bool sel = static_cast<int>(i) == chatSelectedIdx_;
         if (y + 50.0f >= listTop && y <= listBot) {
             renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 48.0f, 14.0f,
@@ -495,7 +495,7 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
         } else if (in.tapY < 212.0f) {
             if (in.tapX < 160.0f) {
                 // View other user's profile
-                const auto* other = activeConvo_.otherMember(client_.session().did);
+                const auto* other = activeConvo_.otherMember(uiSession_.did);
                 if (other) {
                     pushScreen(AppScreen::UserProfile);
                     fetchProfile(other->did, false);
@@ -520,7 +520,7 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderChatRoomTop() {
-    const auto* other = activeConvo_.otherMember(client_.session().did);
+    const auto* other = activeConvo_.otherMember(uiSession_.did);
     M3EComponents::drawStatusBar(renderer_, theme_, other ? other->bestName() : "Chat",
                                  other ? other->handle : "", isNew3ds_, loading_);
 
@@ -540,7 +540,7 @@ void MoonskyApp::renderChatRoomTop() {
 
     for (int i = endIdx; i >= 0 && curY > 20.0f; --i) {
         const auto& m = activeMessages_[i];
-        bool mine = (m.senderDid == client_.session().did);
+        bool mine = (m.senderDid == uiSession_.did);
         bool sel = (i == msgSelectedIdx_);
         float maxW = 240.0f;
         float textH = renderer_.measureWrappedHeight(m.text, maxW - 18.0f, M3ETheme::typography().bodyMedium, 5);
@@ -568,7 +568,7 @@ void MoonskyApp::renderChatRoomTop() {
 }
 
 void MoonskyApp::renderChatRoomBottom() {
-    const auto* other = activeConvo_.otherMember(client_.session().did);
+    const auto* other = activeConvo_.otherMember(uiSession_.did);
     M3EComponents::drawTopAppBar(renderer_, theme_, other ? other->bestName() : "Chat Room",
                                  true, IconType::Refresh, true, loading_, elapsedSec_);
 
@@ -663,7 +663,7 @@ void MoonskyApp::updateNotifications(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderNotificationsTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Notifications", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Notifications", uiSession_.handle, isNew3ds_, loading_);
     if (notifications_.empty()) {
         renderer_.drawIcon(IconType::Bell, Renderer::kTopW * 0.5f, 102.0f, 32.0f, theme_.primary);
         renderer_.drawText("All caught up!", Renderer::kTopW * 0.5f, 136.0f,
@@ -895,7 +895,7 @@ void MoonskyApp::updateProfile(float dt, const InputState& in) {
 void MoonskyApp::renderProfileTop() {
     const auto& p = viewedProfile_;
     M3EComponents::drawStatusBar(renderer_, theme_, p.bestName().empty() ? "Profile" : p.bestName(),
-                                 client_.session().handle, isNew3ds_, loading_);
+                                 uiSession_.handle, isNew3ds_, loading_);
 
     // Banner (y: 22..86)
     renderer_.drawGradientRect(0, 22.0f, Renderer::kTopW, 64.0f, theme_.heroGradTop, theme_.heroGradBottom);
@@ -1054,7 +1054,7 @@ void MoonskyApp::updateEditProfile(float dt, const InputState& in) {
                     if (ok) {
                         snackbar_.show("Profile updated!");
                         popScreen();
-                        fetchProfile(client_.session().did, true);
+                        fetchProfile(uiSession_.did, true);
                     } else {
                         snackbar_.show("Update failed: " + err, true);
                     }
@@ -1065,12 +1065,12 @@ void MoonskyApp::updateEditProfile(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderEditProfileTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Edit Profile", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Edit Profile", uiSession_.handle, isNew3ds_, loading_);
     renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 180.0f, 22.0f, theme_.surfaceContainerLow);
     renderer_.drawText("LIVE PREVIEW", 28.0f, 44.0f, 0.34f, theme_.primary, true);
-    renderer_.drawTextTruncated(editDisplayName_.empty() ? client_.session().handle : editDisplayName_,
+    renderer_.drawTextTruncated(editDisplayName_.empty() ? uiSession_.handle : editDisplayName_,
                                 28.0f, 64.0f, 340.0f, M3ETheme::typography().headline, theme_.onSurface, true);
-    renderer_.drawText("@" + client_.session().handle, 28.0f, 86.0f, M3ETheme::typography().labelLarge, theme_.onSurfaceVariant);
+    renderer_.drawText("@" + uiSession_.handle, 28.0f, 86.0f, M3ETheme::typography().labelLarge, theme_.onSurfaceVariant);
     renderer_.drawWrappedText(editBio_.empty() ? "(No bio)" : editBio_,
                               28.0f, 110.0f, 344.0f, M3ETheme::typography().bodyMedium, theme_.onSurface, 4);
     if (!editAvatarPath_.empty()) {
@@ -1142,7 +1142,7 @@ void MoonskyApp::updateActorList(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderActorListTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, actorListTitle_, client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, actorListTitle_, uiSession_.handle, isNew3ds_, loading_);
     if (actorListItems_.empty()) {
         renderer_.drawText(loading_ ? "Loading accounts..." : "No accounts found.",
                            Renderer::kTopW * 0.5f, 114.0f, M3ETheme::typography().titleLarge,

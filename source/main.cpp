@@ -27,12 +27,14 @@ int main(int argc, char** argv) {
         socOk = R_SUCCEEDED(socInit(socBuffer, kSocBufSize));
     }
 
+    bool relaunch = false;
     {
         moonsky::MoonskyApp app;
         if (app.init()) {
             while (aptMainLoop()) {
                 if (!app.tick()) break;
             }
+            relaunch = app.shouldRelaunchCia();
             app.shutdown();
         }
     }
@@ -42,6 +44,10 @@ int main(int argc, char** argv) {
     acExit();
     ptmuExit();
     romfsExit();
+
+    if (relaunch) {
+        moonsky::AppUpdater::relaunchCiaTitle();
+    }
 #endif
 
     return 0;

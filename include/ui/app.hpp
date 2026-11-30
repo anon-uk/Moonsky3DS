@@ -4,6 +4,8 @@
 #include "atproto/moderation.hpp"
 #include "core/storage.hpp"
 #include "core/thread_pool.hpp"
+#include "core/updater.hpp"
+#include "core/version.hpp"
 #include "ui/components.hpp"
 #include "ui/image_cache.hpp"
 #include "ui/input.hpp"
@@ -18,6 +20,8 @@ namespace moonsky {
 
 enum class AppScreen {
     Login,
+    LoginOptions,
+    LoginTwoFactor,
     MainTabs,
     Thread,
     UserProfile,
@@ -32,6 +36,7 @@ enum class AppScreen {
     ActorList,
     Moderation,
     Settings,
+    Updater,
     EditProfile,
     PostActions,
     ReportSheet
@@ -58,6 +63,7 @@ public:
     bool init();
     void shutdown();
     bool tick(); // Returns false when app should exit
+    bool shouldRelaunchCia() const { return relaunchAfterExit_; }
 
 private:
     // Core subsystems
@@ -66,11 +72,23 @@ private:
     ImageCache imageCache_;
     InputManager input_;
     BlueskyClient client_;
+    Session uiSession_; // Main-thread safe snapshot of active session
 
     bool isNew3ds_ = false;
     bool running_ = true;
+    bool relaunchAfterExit_ = false;
     uint64_t lastFrameMs_ = 0;
     float elapsedSec_ = 0.0f;
+
+    // In-app updater state
+    UpdateInfo updateInfo_;
+    UpdateProgress updateProgress_;
+    bool updateChecking_ = false;
+    bool updateInstalling_ = false;
+    bool updateDone_ = false;
+    bool updateDoneAsCia_ = false;
+    std::string updateError_;
+    int loginOptSel_ = 0;
 
     // Theme & Expressive Motion state
     AppSettings settings_;
@@ -362,9 +380,24 @@ private:
     void renderActorListBottom();
 
     // (views_compose.cpp)
+    void checkForAppUpdate(bool silent);
+    void startUpdateInstall();
+
     void updateLogin(float dt, const InputState& in);
     void renderLoginTop();
     void renderLoginBottom();
+
+    void updateLoginOptions(float dt, const InputState& in);
+    void renderLoginOptionsTop();
+    void renderLoginOptionsBottom();
+
+    void updateLoginTwoFactor(float dt, const InputState& in);
+    void renderLoginTwoFactorTop();
+    void renderLoginTwoFactorBottom();
+
+    void updateUpdater(float dt, const InputState& in);
+    void renderUpdaterTop();
+    void renderUpdaterBottom();
 
     void updateComposer(float dt, const InputState& in);
     void renderComposerTop();

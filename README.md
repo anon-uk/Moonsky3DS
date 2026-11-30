@@ -11,6 +11,8 @@ A full-featured, native **Bluesky** client built for **New Nintendo 3DS / New 3D
   - Pins all HTTPS networking, JSON parsing, and JPEG/PNG decoding to **dedicated Core 2**, keeping UI & spring animations locked at **60 FPS**.
   - Uses New 3DS **256 MB FCRAM** for a **128-texture LRU PICA200 GPU image cache** and 512 px zoomable media lightbox.
   - Native **C-Stick** analog scrolling & image panning, plus **ZL / ZR** instant main-tab switching and **L / R** sub-tab switching.
+- **In-App Updating**
+  - Automatically checks GitHub Releases on startup (or manually in Settings / Login gear menu) and downloads & installs new `.cia` updates directly via the 3DS AM service (or atomically replaces `.3dsx` in Homebrew Launcher) with a live M3E wavy progress bar and one-tap relaunch.
 - **Material 3 Expressive Blue Design System**
   - Full M3E tonal surface hierarchy (`surfaceContainerLowest` → `surfaceContainerHighest`), emphasized typography, pill & squircle morphing shapes.
   - **3 Blue Theme Modes**: `Blue Dark`, `Blue Light`, and `Midnight OLED`.

@@ -99,8 +99,9 @@ bool Renderer::init() {
 
     topTarget_ = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     botTarget_ = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
-    textBuf_ = C2D_TextBufNew(12288);
-    return topTarget_ != nullptr && botTarget_ != nullptr && textBuf_ != nullptr;
+    textBuf_ = C2D_TextBufNew(16384);
+    measureBuf_ = C2D_TextBufNew(512);
+    return topTarget_ != nullptr && botTarget_ != nullptr && textBuf_ != nullptr && measureBuf_ != nullptr;
 #else
     return true;
 #endif
@@ -108,6 +109,10 @@ bool Renderer::init() {
 
 void Renderer::shutdown() {
 #ifdef __3DS__
+    if (measureBuf_) {
+        C2D_TextBufDelete(measureBuf_);
+        measureBuf_ = nullptr;
+    }
     if (textBuf_) {
         C2D_TextBufDelete(textBuf_);
         textBuf_ = nullptr;
@@ -379,34 +384,14 @@ void Renderer::drawRipple(const RippleEffect& r, uint32_t color) {
     drawCircle(r.x, r.y, rad, colorScaleAlpha(color, r.alpha));
 }
 
-void Renderer::drawButterflyLogo(float cx, float cy, float size, float flapPhase,
-                                 uint32_t primaryColor, uint32_t accentColor) {
-#ifdef __3DS__
-    float flap = 0.88f + 0.12f * std::sin(flapPhase);
-    // Subtle M3E crescent moon aura behind the butterfly
-    drawCircle(cx + size * 0.22f, cy - size * 0.22f, size * 0.42f, colorScaleAlpha(accentColor, 0.35f));
-
-    // Symmetric expressive butterfly wings built with smooth discs + triangles
-    for (int side : {-1, 1}) {
-        float sx = static_cast<float>(side) * flap;
-        // Upper wing
-        float ux = cx + sx * size * 0.42f;
-        float uy = cy - size * 0.20f;
-        C2D_DrawCircleSolid(ux, uy, kZ, size * 0.32f, primaryColor);
-        C2D_DrawTriangle(cx, cy, primaryColor,
-                         ux, uy - size * 0.28f, primaryColor,
-                         ux + sx * size * 0.16f, uy + size * 0.18f, primaryColor, kZ);
-        // Lower wing
-        float lx = cx + sx * size * 0.30f;
-        float ly = cy + size * 0.26f;
-        C2D_DrawCircleSolid(lx, ly, kZ, size * 0.22f, primaryColor);
-        C2D_DrawTriangle(cx, cy + size * 0.05f, primaryColor,
-                         lx, ly + size * 0.16f, primaryColor,
-                         lx + sx * size * 0.14f, ly - size * 0.12f, primaryColor, kZ);
-    }
-    // Center body
-    drawPill(cx - size * 0.08f, cy - size * 0.24f, size * 0.16f, size * 0.56f, primaryColor);
-#endif
+void Renderer::drawMoonLogo(float cx, float cy, float radius, float glowPhase,
+                            uint32_t moonColor, uint32_t cutColor) {
+    float pulse = (glowPhase > 0.0f) ? (1.0f + 0.06f * std::sin(glowPhase)) : 1.0f;
+    // Soft ambient moonlight halo
+    drawCircle(cx, cy, radius * 1.32f * pulse, colorScaleAlpha(moonColor, 0.16f));
+    // Crescent moon: crisp outer disc + offset inner cutout disc matching background
+    drawCircle(cx, cy, radius, moonColor);
+    drawCircle(cx + radius * 0.44f, cy - radius * 0.24f, radius * 0.84f, cutColor);
 }
 
 void Renderer::drawIcon(IconType icon, float cx, float cy, float s, uint32_t color) {
@@ -652,8 +637,10 @@ void Renderer::drawIcon(IconType icon, float cx, float cy, float s, uint32_t col
 float Renderer::measureText(const std::string& text, float scale) {
     if (text.empty()) return 0.0f;
 #ifdef __3DS__
+    if (!measureBuf_) return static_cast<float>(text.size()) * 14.0f * scale;
+    C2D_TextBufClear(measureBuf_);
     C2D_Text t;
-    C2D_TextParse(&t, textBuf_, text.c_str());
+    C2D_TextParse(&t, measureBuf_, text.c_str());
     float w = 0.0f, h = 0.0f;
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     return w;

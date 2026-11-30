@@ -71,6 +71,14 @@ public:
                            bool hasIcon = false,
                            IconType icon = IconType::Check);
 
+    // Expressive Material 3 Text Input Field (left-aligned label/value + leading icon + focus ring)
+    static void drawTextField(Renderer& r, const M3EColorScheme& theme,
+                              const Rect& bounds,
+                              const std::string& value,
+                              const std::string& placeholder,
+                              IconType leadingIcon,
+                              bool focused = false);
+
     // Expressive Floating Action Button (Compose) with spring scale
     static void drawFAB(Renderer& r, const M3EColorScheme& theme,
                         float cx, float cy, float size,

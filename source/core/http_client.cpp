@@ -114,6 +114,86 @@ HttpResponse HttpClient::downloadBytes(const std::string& url,
     return perform("GET", url, nullptr, 0, "", {}, &outBytes, maxBytes);
 }
 
+HttpResponse HttpClient::downloadFile(const std::string& url,
+                                      const std::string& destPath,
+                                      std::function<void(uint64_t, uint64_t)> progressCb) {
+    HttpResponse resp;
+    FILE* fp = std::fopen(destPath.c_str(), "wb");
+    if (!fp) {
+        resp.error = "Could not open file for writing: " + destPath;
+        return resp;
+    }
+
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        std::fclose(fp);
+        resp.error = "Failed to initialize libcurl";
+        return resp;
+    }
+
+    auto fileWriteCb = [](char* ptr, size_t size, size_t nmemb, void* userdata) -> size_t {
+        return std::fwrite(ptr, size, nmemb, static_cast<FILE*>(userdata));
+    };
+
+    struct ProgCtx {
+        std::function<void(uint64_t, uint64_t)>* cb;
+    } progCtx{&progressCb};
+
+    auto xferCb = [](void* clientp, curl_off_t dltotal, curl_off_t dlnow,
+                     curl_off_t, curl_off_t) -> int {
+        auto* ctx = static_cast<ProgCtx*>(clientp);
+        if (ctx && ctx->cb && *(ctx->cb)) {
+            (*(ctx->cb))(dlnow > 0 ? static_cast<uint64_t>(dlnow) : 0,
+                         dltotal > 0 ? static_cast<uint64_t>(dltotal) : 0);
+        }
+        return 0;
+    };
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Moonsky3DS/1.1 (Nintendo 3DS; ATProto)");
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSec_);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (verifyTls_) {
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+        if (!caBundlePath_.empty()) {
+            FILE* caf = std::fopen(caBundlePath_.c_str(), "rb");
+            if (caf) {
+                std::fclose(caf);
+                curl_easy_setopt(curl, CURLOPT_CAINFO, caBundlePath_.c_str());
+            }
+        }
+    } else {
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    }
+
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, static_cast<size_t(*)(char*, size_t, size_t, void*)>(fileWriteCb));
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
+    if (progressCb) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, static_cast<int(*)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t)>(xferCb));
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progCtx);
+    }
+
+    CURLcode res = curl_easy_perform(curl);
+    std::fclose(fp);
+    if (res != CURLE_OK) {
+        resp.error = curl_easy_strerror(res);
+        std::remove(destPath.c_str());
+    } else {
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &resp.statusCode);
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+            std::remove(destPath.c_str());
+        }
+    }
+    curl_easy_cleanup(curl);
+    return resp;
+}
+
 HttpResponse HttpClient::perform(const std::string& method,
                                  const std::string& url,
                                  const void* bodyData,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -43,6 +44,10 @@ public:
     HttpResponse downloadBytes(const std::string& url,
                                std::vector<uint8_t>& outBytes,
                                size_t maxBytes = 4 * 1024 * 1024);
+
+    HttpResponse downloadFile(const std::string& url,
+                              const std::string& destPath,
+                              std::function<void(uint64_t dlNow, uint64_t dlTotal)> progressCb = nullptr);
 
     static std::string urlEncode(const std::string& value);
 

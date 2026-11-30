@@ -60,8 +60,8 @@ void M3EComponents::drawStatusBar(Renderer& r, const M3EColorScheme& theme,
     r.drawRect(0, 0, Renderer::kTopW, 22.0f, theme.surfaceContainerLow);
     r.drawRect(0, 21.0f, Renderer::kTopW, 1.0f, theme.outlineVariant);
 
-    // Left: Expressive mini butterfly + context title
-    r.drawButterflyLogo(13.0f, 11.0f, 12.0f, 0.0f, theme.primary, theme.tertiary);
+    // Left: Expressive minimalist Crescent Moon + context title
+    r.drawMoonLogo(13.0f, 11.0f, 6.2f, 0.0f, theme.primary, theme.surfaceContainerLow);
     r.drawTextTruncated(leftTitle, 25.0f, 4.0f, 175.0f, M3ETheme::typography().labelLarge,
                         theme.onSurface, true);
 
@@ -243,6 +243,28 @@ void M3EComponents::drawButton(Renderer& r, const M3EColorScheme& theme,
         startX += 14.0f;
     }
     r.drawText(label, startX, textY, scale, fg, true);
+}
+
+void M3EComponents::drawTextField(Renderer& r, const M3EColorScheme& theme,
+                                  const Rect& b,
+                                  const std::string& value,
+                                  const std::string& placeholder,
+                                  IconType leadingIcon,
+                                  bool focused) {
+    float rad = M3ETheme::shapes().medium;
+    uint32_t bg = focused ? theme.surfaceContainerHigh : theme.surfaceContainerLow;
+    r.drawRoundedRect(b.x, b.y, b.w, b.h, rad, bg);
+    r.drawRoundedRectOutline(b.x, b.y, b.w, b.h, rad, focused ? 2.0f : 1.1f,
+                             focused ? theme.primary : theme.outlineVariant);
+
+    uint32_t icoCol = focused ? theme.primary : theme.onSurfaceVariant;
+    r.drawIcon(leadingIcon, b.x + 16.0f, b.y + b.h * 0.5f, 12.0f, icoCol);
+
+    bool empty = value.empty();
+    const std::string& txt = empty ? placeholder : value;
+    uint32_t txtCol = empty ? theme.onSurfaceVariant : theme.onSurface;
+    r.drawTextTruncated(txt, b.x + 30.0f, b.y + (b.h - 13.0f) * 0.5f, b.w - 40.0f,
+                        M3ETheme::typography().bodyLarge, txtCol, !empty);
 }
 
 void M3EComponents::drawFAB(Renderer& r, const M3EColorScheme& theme,

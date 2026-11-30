@@ -151,7 +151,7 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
 void MoonskyApp::renderHomeTop() {
     std::string feedName = homeFeeds_.empty() ? "Home" : homeFeeds_[activeHomeFeedIdx_].label;
     M3EComponents::drawStatusBar(renderer_, theme_, "Moonsky · " + feedName,
-                                 client_.session().handle, isNew3ds_, loading_);
+                                 uiSession_.handle, isNew3ds_, loading_);
 
     if (homePosts_.empty()) {
         if (loading_) {
@@ -159,9 +159,9 @@ void MoonskyApp::renderHomeTop() {
             renderer_.drawText("Loading " + feedName + "...", Renderer::kTopW * 0.5f, 148.0f,
                                M3ETheme::typography().titleMedium, theme_.onSurfaceVariant, true, true);
         } else {
-            renderer_.drawButterflyLogo(Renderer::kTopW * 0.5f, 106.0f, 34.0f, elapsedSec_ * 2.0f,
-                                        theme_.primary, theme_.tertiary);
-            renderer_.drawText("No posts in " + feedName, Renderer::kTopW * 0.5f, 148.0f,
+            renderer_.drawMoonLogo(Renderer::kTopW * 0.5f, 102.0f, 22.0f, elapsedSec_ * 2.0f,
+                                   theme_.primary, theme_.surface);
+            renderer_.drawText("No posts in " + feedName, Renderer::kTopW * 0.5f, 142.0f,
                                M3ETheme::typography().titleLarge, theme_.onSurface, true, true);
             renderer_.drawText("Pull down or tap Refresh to load posts.", Renderer::kTopW * 0.5f, 168.0f,
                                M3ETheme::typography().labelLarge, theme_.onSurfaceVariant, false, true);
@@ -315,7 +315,7 @@ void MoonskyApp::updateThread(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderThreadTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Post Thread", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Post Thread", uiSession_.handle, isNew3ds_, loading_);
     if (threadItems_.empty()) {
         renderer_.drawMorphingLoader(Renderer::kTopW * 0.5f, 120.0f, 16.0f, loader_, theme_.primary);
         return;
@@ -429,7 +429,7 @@ void MoonskyApp::updateBookmarks(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderBookmarksTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Saved Bookmarks", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Saved Bookmarks", uiSession_.handle, isNew3ds_, loading_);
     if (bookmarks_.empty()) {
         renderer_.drawIcon(IconType::Bookmark, Renderer::kTopW * 0.5f, 105.0f, 32.0f, theme_.primary);
         renderer_.drawText("No saved bookmarks yet", Renderer::kTopW * 0.5f, 136.0f,
@@ -510,7 +510,7 @@ void MoonskyApp::updateLists(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderListsTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Your Lists", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Your Lists", uiSession_.handle, isNew3ds_, loading_);
     if (myLists_.empty()) {
         renderer_.drawIcon(IconType::List, Renderer::kTopW * 0.5f, 104.0f, 32.0f, theme_.primary);
         renderer_.drawText("No lists yet", Renderer::kTopW * 0.5f, 136.0f,
@@ -597,7 +597,7 @@ void MoonskyApp::updateListDetail(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderListDetailTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "List: " + activeList_.name, client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "List: " + activeList_.name, uiSession_.handle, isNew3ds_, loading_);
     if (listDetailTab_ == 0 && !listDetailPosts_.empty()) {
         int idx = std::min<int>(listDetailSel_, listDetailPosts_.size() - 1);
         M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, listDetailPosts_[idx], 0.0f, 1.0f, 1.0f, "");
@@ -683,7 +683,7 @@ void MoonskyApp::updateStarterPack(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderStarterPackTop() {
-    M3EComponents::drawStatusBar(renderer_, theme_, "Starter Pack", client_.session().handle, isNew3ds_, loading_);
+    M3EComponents::drawStatusBar(renderer_, theme_, "Starter Pack", uiSession_.handle, isNew3ds_, loading_);
     renderer_.drawGradientRect(12.0f, 30.0f, Renderer::kTopW - 24.0f, 76.0f, theme_.heroGradTop, theme_.heroGradBottom);
     renderer_.drawTextTruncated(activeStarterPack_.name.empty() ? "Starter Pack" : activeStarterPack_.name,
                                 24.0f, 40.0f, 352.0f, M3ETheme::typography().headline, rgbHex(0xFFFFFF), true);
@@ -723,7 +723,7 @@ void MoonskyApp::updatePostActions(float dt, const InputState& in) {
         popScreen();
         return;
     }
-    bool isOwn = (actionTargetPost_.author.did == client_.session().did);
+    bool isOwn = (actionTargetPost_.author.did == uiSession_.did);
     int totalActions = isOwn ? 13 : 12;
 
     if (in.navDown) actionSheetSel_ = (actionSheetSel_ + 1) % totalActions;
@@ -758,7 +758,7 @@ void MoonskyApp::updatePostActions(float dt, const InputState& in) {
             break;
         case 6:
             pushScreen(AppScreen::UserProfile);
-            fetchProfile(post.author.did, post.author.did == client_.session().did);
+            fetchProfile(post.author.did, post.author.did == uiSession_.did);
             break;
         case 7: openActorList("Liked By", "likes", post.uri); break;
         case 8: openActorList("Reposted By", "reposts", post.uri); break;
@@ -825,7 +825,7 @@ void MoonskyApp::renderPostActionsBottom() {
     renderer_.drawRect(0, 0, Renderer::kBotW, Renderer::kBotH, theme_.surface);
     M3EComponents::drawTopAppBar(renderer_, theme_, "Post Actions", true, IconType::Close, false, false, elapsedSec_);
 
-    bool isOwn = (actionTargetPost_.author.did == client_.session().did);
+    bool isOwn = (actionTargetPost_.author.did == uiSession_.did);
     struct ActItem { std::string label; IconType icon; ButtonStyle style; };
     std::vector<ActItem> items = {
         {actionTargetPost_.isLiked() ? "Unlike" : "Like", IconType::HeartFilled, ButtonStyle::Tonal},

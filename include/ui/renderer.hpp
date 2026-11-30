@@ -100,8 +100,8 @@ public:
     void drawWavyProgress(float x, float y, float w, float progress, float phase,
                           uint32_t trackColor, uint32_t activeColor);
     void drawRipple(const RippleEffect& r, uint32_t color);
-    void drawButterflyLogo(float cx, float cy, float size, float flapPhase,
-                           uint32_t primaryColor, uint32_t accentColor);
+    void drawMoonLogo(float cx, float cy, float radius, float glowPhase,
+                      uint32_t moonColor, uint32_t cutColor);
 
     // Crisp vector icon renderer
     void drawIcon(IconType icon, float cx, float cy, float size, uint32_t color);
@@ -138,6 +138,7 @@ private:
     C3D_RenderTarget* topTarget_ = nullptr;
     C3D_RenderTarget* botTarget_ = nullptr;
     C2D_TextBuf textBuf_ = nullptr;
+    C2D_TextBuf measureBuf_ = nullptr;
 #endif
 };
 

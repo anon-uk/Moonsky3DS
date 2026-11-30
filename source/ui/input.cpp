@@ -169,6 +169,8 @@ bool InputManager::promptText(const std::string& hint,
     }
 
     SwkbdButton btn = swkbdInputText(&swkbd, buf.data(), buf.size());
+    // Consume any lingering touch/button state from closing the keyboard
+    hidScanInput();
     if (btn == SWKBD_BUTTON_CONFIRM) {
         inOutText = std::string(buf.data());
         return true;

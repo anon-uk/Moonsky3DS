@@ -201,6 +201,27 @@ void testTimeAndCounts() {
     ASSERT_EQ(formatCompactCount(2400000), std::string("2.4M"));
 }
 
+void testSemverUpdater() {
+    auto parseSemver = [](const std::string& s, int& maj, int& min, int& pat) {
+        maj = min = pat = 0;
+        size_t st = (!s.empty() && (s[0] == 'v' || s[0] == 'V')) ? 1 : 0;
+        std::sscanf(s.c_str() + st, "%d.%d.%d", &maj, &min, &pat);
+    };
+    auto isNewer = [&](const std::string& cur, const std::string& rem) {
+        int a1, a2, a3, b1, b2, b3;
+        parseSemver(cur, a1, a2, a3);
+        parseSemver(rem, b1, b2, b3);
+        if (b1 != a1) return b1 > a1;
+        if (b2 != a2) return b2 > a2;
+        return b3 > a3;
+    };
+    ASSERT_TRUE(isNewer("1.1.0", "v1.2.0"));
+    ASSERT_TRUE(isNewer("1.1.0", "v2.0.0"));
+    ASSERT_TRUE(isNewer("1.1.0", "1.1.1"));
+    ASSERT_TRUE(!isNewer("1.1.0", "v1.1.0"));
+    ASSERT_TRUE(!isNewer("1.1.0", "v1.0.9"));
+}
+
 } // namespace
 
 int main() {
@@ -209,6 +230,7 @@ int main() {
     testModerationEngine();
     testM3EMotionAndTheme();
     testTimeAndCounts();
+    testSemverUpdater();
 
     std::printf("Moonsky3DS Unit Tests: %d run, %d failed\n", gTestsRun, gTestsFailed);
     return gTestsFailed == 0 ? 0 : 1;

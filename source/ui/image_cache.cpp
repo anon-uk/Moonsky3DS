@@ -8,6 +8,7 @@
 #include <cstring>
 
 #ifdef __3DS__
+#include <csetjmp>
 #include <jpeglib.h>
 #include <png.h>
 #endif
@@ -29,10 +30,25 @@ inline uint32_t mortonTileOffset(uint32_t x, uint32_t y) {
 }
 
 #ifdef __3DS__
+struct SafeJpegErr {
+    struct jpeg_error_mgr pub;
+    jmp_buf setjmpBuf;
+};
+
+void safeJpegErrorExit(j_common_ptr cinfo) {
+    auto* myerr = reinterpret_cast<SafeJpegErr*>(cinfo->err);
+    longjmp(myerr->setjmpBuf, 1);
+}
+
 bool decodeJpegRgba(const uint8_t* data, size_t size, std::vector<uint8_t>& rgba, int& w, int& h) {
     struct jpeg_decompress_struct cinfo;
-    struct jpeg_error_mgr jerr;
-    cinfo.err = jpeg_std_error(&jerr);
+    SafeJpegErr jerr;
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = safeJpegErrorExit;
+    if (setjmp(jerr.setjmpBuf)) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
     jpeg_create_decompress(&cinfo);
     jpeg_mem_src(&cinfo, data, static_cast<unsigned long>(size));
     if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
@@ -260,8 +276,12 @@ void ImageCache::evictIfNeeded() {
     }
 }
 
-CachedImage* ImageCache::getOrRequest(const std::string& url, int maxDim, bool circularMask) {
-    if (url.empty()) return nullptr;
+CachedImage* ImageCache::getOrRequest(const std::string& rawUrl, int maxDim, bool circularMask) {
+    if (rawUrl.empty()) return nullptr;
+    std::string url = rawUrl;
+    if (url.size() > 5 && url.compare(url.size() - 5, 5, "@webp") == 0) {
+        url.replace(url.size() - 5, 5, "@jpeg");
+    }
     std::string key = url + "#" + std::to_string(maxDim) + (circularMask ? "#c" : "#r");
 
     auto it = map_.find(key);
