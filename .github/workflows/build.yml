@@ -1,0 +1,50 @@
+name: Build Moonsky3DS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run host C++17 unit tests
+        run: make -f Makefile.tests test
+
+  build-3ds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Moonsky3DS.3dsx and Moonsky3DS.elf via devkitARM
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/workspace" -w /workspace \
+            devkitpro/devkitarm:latest make -j$(nproc)
+      - name: Install makerom, bannertool, and qrencode
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qrencode unzip curl
+          mkdir -p /tmp/ctr_tools
+          curl -fsSL https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip -o /tmp/ctr_tools/makerom.zip
+          unzip -o /tmp/ctr_tools/makerom.zip -d /tmp/ctr_tools
+          chmod +x /tmp/ctr_tools/makerom
+          curl -fsSL https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz -o /tmp/ctr_tools/bannertool.tar.gz
+          tar -xzf /tmp/ctr_tools/bannertool.tar.gz -C /tmp/ctr_tools
+          chmod +x /tmp/ctr_tools/bannertool-1.2.3-linux/bannertool
+      - name: Package Moonsky3DS.cia and FBI QR Code
+        run: |
+          /tmp/ctr_tools/bannertool-1.2.3-linux/bannertool makebanner -i meta/banner.png -a meta/audio.wav -o build/banner.bnr
+          /tmp/ctr_tools/bannertool-1.2.3-linux/bannertool makesmdh -s "Moonsky3DS" -l "Bluesky for New 3DS (M3 Expressive)" -p "Moonsky3DS" -i icon.png -o build/icon.icn
+          /tmp/ctr_tools/makerom -f cia -o Moonsky3DS.cia -DAPP_ENCRYPTED=false -rsf meta/Moonsky3DS.rsf -target t -exefslogo -elf Moonsky3DS.elf -icon build/icon.icn -banner build/banner.bnr
+          TAG="${GITHUB_REF_NAME:-v1.0.0}"
+          qrencode -o Moonsky3DS_FBI_QR.png -s 10 -m 4 -l M "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Moonsky3DS.cia"
+      - name: Upload 3DSX, CIA, and QR artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moonsky3DS
+          path: |
+            Moonsky3DS.3dsx
+            Moonsky3DS.cia
+            Moonsky3DS.smdh
+            Moonsky3DS_FBI_QR.png

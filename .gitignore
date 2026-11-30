@@ -1,0 +1,10 @@
+build/
+build_tests/
+*.elf
+*.map
+*.o
+*.d
+*.smdh
+*.3dsx
+*.cia
+.DS_Store

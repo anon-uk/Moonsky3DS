@@ -1,0 +1,25 @@
+CXX      := g++
+CXXFLAGS := -std=gnu++17 -O2 -Wall -Wextra -Wno-unused-parameter -Iinclude -DMOONSKY_HOST_TEST
+
+TEST_SRCS := \
+	tests/test_main.cpp \
+	source/core/json.cpp \
+	source/core/time_util.cpp \
+	source/atproto/richtext.cpp \
+	source/atproto/moderation.cpp \
+	source/ui/m3e_theme.cpp \
+	source/ui/m3e_motion.cpp
+
+TEST_BIN := build_tests/moonsky_tests
+
+.PHONY: test clean
+
+test: $(TEST_BIN)
+	./$(TEST_BIN)
+
+$(TEST_BIN): $(TEST_SRCS)
+	@mkdir -p build_tests
+	$(CXX) $(CXXFLAGS) -o $@ $(TEST_SRCS) -lm
+
+clean:
+	rm -rf build_tests
