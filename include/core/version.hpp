@@ -4,7 +4,7 @@
 
 namespace moonsky {
 
-constexpr const char* kAppVersion = "1.2.2";
+constexpr const char* kAppVersion = "1.2.3";
 constexpr const char* kGithubRepo = "anon-uk/Moonsky3DS";
 constexpr uint64_t kCiaTitleId = 0x000400000005B5C00ULL;
 

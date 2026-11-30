@@ -148,6 +148,7 @@ private:
     int homeSelectedIdx_ = 0;
     KineticScroller homeScroll_;
     float topShowcaseScroll_ = 0.0f;
+    float topShowcaseMaxScroll_ = 0.0f;
 
     // Explore / Search state
     int exploreSubTab_ = 0; // 0=Trends, 1=Posts, 2=People, 3=Feeds, 4=Suggested

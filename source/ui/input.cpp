@@ -61,18 +61,24 @@ void InputManager::update(float dt) {
     state_.held = hidKeysHeld();
     state_.up = hidKeysUp();
 
-    // Left Stick (Circle Pad) -> dedicated smooth scrolling (C-Stick is completely ignored!)
+    // Left Stick (Circle Pad) -> smooth bottom-screen scrolling
     circlePosition cpad{};
     hidCircleRead(&cpad);
-    auto normStick = [](s16 v) -> float {
+    auto normStick = [](s16 v, float deadzone) -> float {
         float f = static_cast<float>(v) / 156.0f;
-        if (std::fabs(f) < 0.18f) return 0.0f;
-        float mag = (std::fabs(f) - 0.18f) / 0.82f;
+        if (std::fabs(f) < deadzone) return 0.0f;
+        float mag = (std::fabs(f) - deadzone) / (1.0f - deadzone);
         if (mag > 1.0f) mag = 1.0f;
         return f < 0.0f ? -mag : mag;
     };
-    state_.cpadX = normStick(cpad.dx);
-    state_.cpadY = normStick(cpad.dy);
+    state_.cpadX = normStick(cpad.dx, 0.18f);
+    state_.cpadY = normStick(cpad.dy, 0.18f);
+
+    // C-Stick (New 3DS right nub) -> smooth top-screen scrolling & lightbox panning
+    circlePosition cstick{};
+    hidCstickRead(&cstick);
+    state_.cstickX = normStick(cstick.dx, 0.16f);
+    state_.cstickY = normStick(cstick.dy, 0.16f);
 
     // Touchscreen
     touchPosition tp{};

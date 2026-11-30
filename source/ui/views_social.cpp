@@ -96,16 +96,13 @@ void MoonskyApp::updateExplore(float dt, const InputState& in) {
     size_t count = itemY.size();
     exploreScroll_.setBounds(totalH + 8.0f, listBot - listTop);
 
-    // Left Stick smooth scrolling!
+    // Left Stick smooth bottom-screen scrolling! (C-Stick scrolls Top Screen)
     if (std::fabs(in.cpadY) > 0.01f) {
         exploreScroll_.scrollBy(-in.cpadY * 280.0f * dt);
         if (count > 0) {
             exploreSelectedIdx_ = findSelectedRowForScroll(itemY, itemH, exploreScroll_.offset());
             topShowcaseScroll_ = 0.0f;
         }
-    }
-    if (exploreSubTab_ == 1 && std::fabs(in.cpadX) > 0.01f) {
-        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ + in.cpadX * 190.0f * dt));
     }
 
     if (in.touchDown && in.touchY >= listTop && in.touchY < listBot) exploreScroll_.beginDrag(in.touchY);
@@ -192,8 +189,9 @@ void MoonskyApp::renderExploreTop() {
 
     if (exploreSubTab_ == 1 && !searchPosts_.empty()) {
         int idx = std::max(0, std::min<int>(exploreSelectedIdx_, static_cast<int>(searchPosts_.size()) - 1));
-        M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, searchPosts_[idx], topShowcaseScroll_,
-                                           likePop_.value(), repostPop_.value(), moderationWarningFor(searchPosts_[idx]));
+        topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
+            renderer_, imageCache_, theme_, searchPosts_[idx], topShowcaseScroll_,
+            likePop_.value(), repostPop_.value(), moderationWarningFor(searchPosts_[idx]));
         return;
     }
 
@@ -492,10 +490,11 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
         if (in.navUp && msgSelectedIdx_ > 0) msgSelectedIdx_--;
         else if (in.navDown && msgSelectedIdx_ + 1 < static_cast<int>(activeMessages_.size())) msgSelectedIdx_++;
 
-        // Left Stick smooth scrolling through message history
+        // C-Stick & Left Stick smooth scrolling through top-screen message history
         static float sStickAccum = 0.0f;
-        if (std::fabs(in.cpadY) > 0.2f) {
-            sStickAccum += in.cpadY * dt * 8.0f;
+        float scrollAxis = (std::fabs(in.cstickY) > 0.01f) ? in.cstickY : in.cpadY;
+        if (std::fabs(scrollAxis) > 0.16f) {
+            sStickAccum += scrollAxis * dt * 8.5f;
             if (sStickAccum >= 1.0f) {
                 if (msgSelectedIdx_ > 0) msgSelectedIdx_--;
                 sStickAccum = 0.0f;
@@ -1019,50 +1018,67 @@ void MoonskyApp::renderProfileTop() {
     M3EComponents::drawStatusBar(renderer_, theme_, p.bestName().empty() ? "Profile" : p.bestName(),
                                  uiSession_.handle, isNew3ds_, loading_);
 
+    float sy = topShowcaseScroll_;
+    renderer_.pushClip(0, 22.0f, Renderer::kTopW, Renderer::kTopH - 40.0f);
+
     // Banner (y: 22..86)
-    renderer_.drawGradientRect(0, 22.0f, Renderer::kTopW, 64.0f, theme_.heroGradTop, theme_.heroGradBottom);
+    renderer_.drawGradientRect(0, 22.0f - sy, Renderer::kTopW, 64.0f, theme_.heroGradTop, theme_.heroGradBottom);
     CachedImage* ban = imageCache_.getOrRequest(p.banner, 256, false);
 #ifdef __3DS__
     if (ban && ban->ready && !ban->frames.empty()) {
-        renderer_.drawTexture(ban->currentImage(), 0, 22.0f, Renderer::kTopW, 64.0f, ban->fadeAlpha);
+        renderer_.drawTexture(ban->currentImage(), 0, 22.0f - sy, Renderer::kTopW, 64.0f, ban->fadeAlpha);
     }
 #else
     (void)ban;
 #endif
 
     // Expressive overlapping avatar with surface border
-    renderer_.drawCircle(42.0f, 84.0f, 27.0f, theme_.surface);
-    M3EComponents::drawAvatar(renderer_, imageCache_, theme_, p.avatar, p.bestName(), 18.0f, 60.0f, 48.0f, true);
+    renderer_.drawCircle(42.0f, 84.0f - sy, 27.0f, theme_.surface);
+    M3EComponents::drawAvatar(renderer_, imageCache_, theme_, p.avatar, p.bestName(), 18.0f, 60.0f - sy, 48.0f, true);
 
     // Name, Handle, Verified, Follows You badge
-    renderer_.drawTextTruncated(p.bestName(), 76.0f, 90.0f, 240.0f, M3ETheme::typography().headline, theme_.onSurface, true);
+    renderer_.drawTextTruncated(p.bestName(), 76.0f, 90.0f - sy, 240.0f, M3ETheme::typography().headline, theme_.onSurface, true);
     if (p.isVerified) {
         float nw = std::min(240.0f, renderer_.measureText(p.bestName(), M3ETheme::typography().headline));
-        renderer_.drawIcon(IconType::Verified, 76.0f + nw + 10.0f, 98.0f, 12.0f, theme_.verifiedAccent);
+        renderer_.drawIcon(IconType::Verified, 76.0f + nw + 10.0f, 98.0f - sy, 12.0f, theme_.verifiedAccent);
     }
-    renderer_.drawTextTruncated("@" + p.handle, 76.0f, 108.0f, 220.0f, M3ETheme::typography().labelLarge, theme_.onSurfaceVariant);
+    renderer_.drawTextTruncated("@" + p.handle, 76.0f, 108.0f - sy, 220.0f, M3ETheme::typography().labelLarge, theme_.onSurfaceVariant);
 
     if (p.isFollowedBy()) {
-        renderer_.drawPill(Renderer::kTopW - 88.0f, 92.0f, 76.0f, 16.0f, theme_.primaryContainer);
-        renderer_.drawText("Follows you", Renderer::kTopW - 50.0f, 94.5f, 0.30f, theme_.onPrimaryContainer, true, true);
+        renderer_.drawPill(Renderer::kTopW - 88.0f, 92.0f - sy, 76.0f, 16.0f, theme_.primaryContainer);
+        renderer_.drawText("Follows you", Renderer::kTopW - 50.0f, 94.5f - sy, 0.30f, theme_.onPrimaryContainer, true, true);
     }
 
     // Counters pill row
     std::string stats = formatCompactCount(p.followersCount) + " followers  ·  " +
                         formatCompactCount(p.followsCount) + " following  ·  " +
                         formatCompactCount(p.postsCount) + " posts";
-    renderer_.drawText(stats, 16.0f, 126.0f, M3ETheme::typography().labelLarge, theme_.primary, true);
+    renderer_.drawText(stats, 16.0f, 126.0f - sy, M3ETheme::typography().labelLarge, theme_.primary, true);
 
-    // Bio text
-    renderer_.drawWrappedText(p.description.empty() ? "No bio yet." : p.description,
-                              16.0f, 144.0f, Renderer::kTopW - 32.0f, M3ETheme::typography().bodyMedium,
-                              theme_.onSurface, 4);
+    // Full Bio text (scrollable with C-Stick!)
+    float bioH = renderer_.drawWrappedText(p.description.empty() ? "No bio yet." : p.description,
+                                           16.0f, 144.0f - sy, Renderer::kTopW - 36.0f, M3ETheme::typography().bodyMedium,
+                                           theme_.onSurface, 18);
+    float contentBottom = 144.0f + bioH + 10.0f;
+    float viewH = Renderer::kTopH - 40.0f;
+    topShowcaseMaxScroll_ = std::max(0.0f, contentBottom - (Renderer::kTopH - 18.0f));
+
+    if (topShowcaseMaxScroll_ > 1.0f) {
+        float trackY = 26.0f;
+        float trackH = viewH - 8.0f;
+        float thumbH = std::max(22.0f, trackH * (viewH / std::max(viewH + 1.0f, viewH + topShowcaseMaxScroll_)));
+        float frac = std::max(0.0f, std::min(1.0f, sy / topShowcaseMaxScroll_));
+        float thumbY = trackY + frac * (trackH - thumbH);
+        renderer_.drawPill(Renderer::kTopW - 6.0f, trackY, 3.0f, trackH, colorScaleAlpha(theme_.outlineVariant, 0.45f));
+        renderer_.drawPill(Renderer::kTopW - 6.0f, thumbY, 3.0f, thumbH, theme_.primary);
+    }
+    renderer_.popClip();
 
     // Bottom active tab hint
     static const char* kTabNames[8] = {"Posts", "Replies", "Media", "Videos", "Likes", "Feeds", "Lists", "Starter Packs"};
     renderer_.drawRect(0, Renderer::kTopH - 18.0f, Renderer::kTopW, 18.0f, theme_.surfaceContainer);
-    renderer_.drawText("Tab: " + std::string(kTabNames[profileSubTab_]) + " (L/R)  ·  A:Open  Y:Like  X:Actions  Stick:Scroll",
-                       Renderer::kTopW * 0.5f, Renderer::kTopH - 15.0f, 0.31f, theme_.onSurfaceVariant, false, true);
+    renderer_.drawText("Tab: " + std::string(kTabNames[profileSubTab_]) + " (L/R)  ·  A:Open  Y:Like  X:Actions  C-Stick:Top",
+                       Renderer::kTopW * 0.5f, Renderer::kTopH - 15.0f, 0.30f, theme_.onSurfaceVariant, false, true);
 }
 
 void MoonskyApp::renderProfileBottom() {

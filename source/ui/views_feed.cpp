@@ -89,7 +89,7 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
         return;
     }
 
-    // Left Stick (Circle Pad) smooth analog scrolling! (C-Stick is completely ignored)
+    // Left Stick (Circle Pad) smooth bottom-screen scrolling! (C-Stick scrolls Top Screen)
     if (std::fabs(in.cpadY) > 0.01f) {
         homeScroll_.scrollBy(-in.cpadY * 290.0f * dt);
         if (!homePosts_.empty()) {
@@ -99,9 +99,6 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
                 topShowcaseScroll_ = 0.0f;
             }
         }
-    }
-    if (std::fabs(in.cpadX) > 0.01f) {
-        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ + in.cpadX * 190.0f * dt));
     }
 
     // Touch drag scrolling in feed area
@@ -205,14 +202,15 @@ void MoonskyApp::renderHomeTop() {
 
     int idx = std::max(0, std::min(homeSelectedIdx_, static_cast<int>(homePosts_.size()) - 1));
     const auto& post = homePosts_[idx];
-    M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, post, topShowcaseScroll_,
-                                       likePop_.value(), repostPop_.value(), moderationWarningFor(post));
+    topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
+        renderer_, imageCache_, theme_, post, topShowcaseScroll_,
+        likePop_.value(), repostPop_.value(), moderationWarningFor(post));
 
-    // Bottom subtle control hint bar (Left Stick scroll, no C-Stick)
+    // Bottom subtle control hint bar
     renderer_.drawRect(0, Renderer::kTopH - 16.0f, Renderer::kTopW, 16.0f,
                        colorScaleAlpha(theme_.surfaceContainer, 0.92f));
-    renderer_.drawText("A:Thread  Y:Like  X:Actions  L/R:Feeds  ZL/ZR:Tabs  Stick:Scroll  SELECT:Post",
-                       Renderer::kTopW * 0.5f, Renderer::kTopH - 13.5f, 0.30f,
+    renderer_.drawText("A:Thread  Y:Like  X:Actions  L/R:Feeds  ZL/ZR:Tabs  C-Stick:Top  SELECT:Post",
+                       Renderer::kTopW * 0.5f, Renderer::kTopH - 13.5f, 0.29f,
                        theme_.onSurfaceVariant, false, true);
 }
 
@@ -305,7 +303,7 @@ void MoonskyApp::updateThread(float dt, const InputState& in) {
     }
     threadScroll_.setBounds(totalH, listBot - listTop);
 
-    // Left Stick smooth scrolling
+    // Left Stick smooth bottom-screen scrolling (C-Stick scrolls Top Screen)
     if (std::fabs(in.cpadY) > 0.01f) {
         threadScroll_.scrollBy(-in.cpadY * 290.0f * dt);
         if (!threadItems_.empty()) {
@@ -315,9 +313,6 @@ void MoonskyApp::updateThread(float dt, const InputState& in) {
                 topShowcaseScroll_ = 0.0f;
             }
         }
-    }
-    if (std::fabs(in.cpadX) > 0.01f) {
-        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ + in.cpadX * 190.0f * dt));
     }
 
     // Bottom quick Reply / Actions bar
@@ -386,10 +381,11 @@ void MoonskyApp::renderThreadTop() {
                            M3ETheme::typography().titleLarge, theme_.onSurfaceVariant, true, true);
         return;
     }
-    M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, ti.post, topShowcaseScroll_,
-                                       likePop_.value(), repostPop_.value(), moderationWarningFor(ti.post));
+    topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
+        renderer_, imageCache_, theme_, ti.post, topShowcaseScroll_,
+        likePop_.value(), repostPop_.value(), moderationWarningFor(ti.post));
     renderer_.drawRect(0, Renderer::kTopH - 16.0f, Renderer::kTopW, 16.0f, colorScaleAlpha(theme_.surfaceContainer, 0.92f));
-    renderer_.drawText("A:Reply  Y:Like  X:Actions/Video  B:Back  Stick:Scroll",
+    renderer_.drawText("A:Reply  Y:Like  X:Actions/Video  B:Back  C-Stick:Top",
                        Renderer::kTopW * 0.5f, Renderer::kTopH - 13.5f, 0.31f, theme_.onSurfaceVariant, false, true);
 }
 
@@ -505,8 +501,9 @@ void MoonskyApp::renderBookmarksTop() {
         return;
     }
     int idx = std::max(0, std::min<int>(bookmarksSelectedIdx_, static_cast<int>(bookmarks_.size()) - 1));
-    M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, bookmarks_[idx],
-                                       topShowcaseScroll_, likePop_.value(), repostPop_.value(), "");
+    topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
+        renderer_, imageCache_, theme_, bookmarks_[idx],
+        topShowcaseScroll_, likePop_.value(), repostPop_.value(), "");
 }
 
 void MoonskyApp::renderBookmarksBottom() {
@@ -730,7 +727,8 @@ void MoonskyApp::renderListDetailTop() {
     M3EComponents::drawStatusBar(renderer_, theme_, "List: " + activeList_.name, uiSession_.handle, isNew3ds_, loading_);
     if (listDetailTab_ == 0 && !listDetailPosts_.empty()) {
         int idx = std::max(0, std::min<int>(listDetailSel_, static_cast<int>(listDetailPosts_.size()) - 1));
-        M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, listDetailPosts_[idx], 0.0f, 1.0f, 1.0f, "");
+        topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
+            renderer_, imageCache_, theme_, listDetailPosts_[idx], topShowcaseScroll_, 1.0f, 1.0f, "");
     } else if (listDetailTab_ == 1 && !listDetailMembers_.empty()) {
         const auto& a = listDetailMembers_[std::max(0, std::min<int>(listDetailSel_, static_cast<int>(listDetailMembers_.size()) - 1))];
         renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 170.0f, 20.0f, theme_.surfaceContainerLow);
@@ -1074,10 +1072,12 @@ void MoonskyApp::updateMediaLightbox(float dt, const InputState& in) {
         if (lightboxZoom_ <= 1.01f) lightboxPanX_ = lightboxPanY_ = 0.0f;
     }
 
-    // Pan with Left Stick (Circle Pad) only! (C-Stick ignored)
+    // Pan zoomed top-screen photo with C-Stick or Left Stick
     if (lightboxZoom_ > 1.01f) {
-        lightboxPanX_ = std::max(-180.0f, std::min(180.0f, lightboxPanX_ - in.cpadX * 220.0f * dt));
-        lightboxPanY_ = std::max(-120.0f, std::min(120.0f, lightboxPanY_ + in.cpadY * 220.0f * dt));
+        float panX = in.cstickX + in.cpadX;
+        float panY = in.cstickY + in.cpadY;
+        lightboxPanX_ = std::max(-180.0f, std::min(180.0f, lightboxPanX_ - panX * 220.0f * dt));
+        lightboxPanY_ = std::max(-120.0f, std::min(120.0f, lightboxPanY_ + panY * 220.0f * dt));
     }
 
     // Bottom buttons: Prev, Next, Zoom+, Save to SD

@@ -95,6 +95,8 @@ void MoonskyApp::shutdown() {
 
 void MoonskyApp::pushScreen(AppScreen s) {
     screenStack_.push_back(s);
+    topShowcaseScroll_ = 0.0f;
+    topShowcaseMaxScroll_ = 0.0f;
     screenSlide_.snap(36.0f);
     screenSlide_.setTarget(0.0f);
     modalSlide_.snap(220.0f);
@@ -105,6 +107,8 @@ void MoonskyApp::popScreen() {
     if (screenStack_.size() > 1) {
         AppScreen popped = screenStack_.back();
         screenStack_.pop_back();
+        topShowcaseScroll_ = 0.0f;
+        topShowcaseMaxScroll_ = 0.0f;
         if (popped == AppScreen::VideoPlayer) {
             videoPlayer_.close();
         }
@@ -1236,6 +1240,16 @@ void MoonskyApp::update(float dt) {
     if (in.pressedStart() && (in.held & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) {
         running_ = false;
         return;
+    }
+
+    // C-Stick (New 3DS right nub) -> smooth top-screen scrolling across all views!
+    if (currentScreen() != AppScreen::MediaLightbox && currentScreen() != AppScreen::ChatRoom) {
+        if (std::fabs(in.cstickY) > 0.01f) {
+            topShowcaseScroll_ = std::max(0.0f, std::min(topShowcaseMaxScroll_,
+                topShowcaseScroll_ - in.cstickY * 260.0f * dt));
+        } else if (topShowcaseScroll_ > topShowcaseMaxScroll_) {
+            topShowcaseScroll_ = topShowcaseMaxScroll_;
+        }
     }
 
     switch (currentScreen()) {

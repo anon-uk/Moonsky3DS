@@ -23,10 +23,13 @@ struct InputState {
     float tapX = 0.0f;
     float tapY = 0.0f;
 
-    // Left Stick (Circle Pad) dedicated exclusively to smooth scrolling (-1.0 .. +1.0)
-    // C-Stick is intentionally ignored.
+    // Left Stick (Circle Pad) -> smooth bottom-screen scrolling (-1.0 .. +1.0)
     float cpadX = 0.0f;
     float cpadY = 0.0f;
+
+    // C-Stick (New 3DS right nub) -> smooth top-screen scrolling & lightbox panning (-1.0 .. +1.0)
+    float cstickX = 0.0f;
+    float cstickY = 0.0f;
 
     // Key helpers (cross-platform abstractions over libctru KEY_*)
     bool pressedA() const;

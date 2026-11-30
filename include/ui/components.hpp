@@ -107,11 +107,11 @@ public:
                               bool selected, int indentLevel = 0,
                               const std::string& modWarning = "");
 
-    // Rich Full Post Showcase on Top Screen (400x240)
-    static void drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3EColorScheme& theme,
-                                    const PostView& post, float scrollY,
-                                    float likePopScale, float repostPopScale,
-                                    const std::string& modWarning);
+    // Rich Full Post Showcase on Top Screen (400x240); returns max vertical scroll in pixels
+    static float drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3EColorScheme& theme,
+                                     const PostView& post, float scrollY,
+                                     float likePopScale, float repostPopScale,
+                                     const std::string& modWarning);
 
     // Snackbar overlay
     static void drawSnackbar(Renderer& r, const M3EColorScheme& theme,

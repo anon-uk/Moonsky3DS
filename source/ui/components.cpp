@@ -526,20 +526,21 @@ float M3EComponents::drawPostCard(Renderer& r, ImageCache& cache, const M3EColor
     return cardH;
 }
 
-void M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3EColorScheme& theme,
-                                        const PostView& post, float scrollY,
-                                        float likePopScale, float repostPopScale,
-                                        const std::string& modWarning) {
+float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3EColorScheme& theme,
+                                         const PostView& post, float scrollY,
+                                         float likePopScale, float repostPopScale,
+                                         const std::string& modWarning) {
     float x = 10.0f;
     float y = 28.0f - scrollY;
     float w = Renderer::kTopW - 20.0f;
 
     r.pushClip(0, 22.0f, Renderer::kTopW, Renderer::kTopH - 22.0f);
 
-    // Expressive hero card container
+    // Expressive hero card container (tall enough to encompass scrolled content cleanly)
     float cardTop = y;
-    r.drawRoundedRect(x, cardTop, w, 204.0f + scrollY, M3ETheme::shapes().extraLarge, theme.surfaceContainerLow);
-    r.drawRoundedRectOutline(x, cardTop, w, 204.0f + scrollY, M3ETheme::shapes().extraLarge, 1.0f, theme.outlineVariant);
+    float bgH = std::max(204.0f, 204.0f + scrollY + 260.0f);
+    r.drawRoundedRect(x, cardTop, w, bgH, M3ETheme::shapes().extraLarge, theme.surfaceContainerLow);
+    r.drawRoundedRectOutline(x, cardTop, w, bgH, M3ETheme::shapes().extraLarge, 1.0f, theme.outlineVariant);
 
     float curY = y + 10.0f;
 
@@ -729,7 +730,22 @@ void M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3
                    post.viewerBookmarked ? theme.bookmarkAccent : theme.onSurfaceVariant,
                    post.viewerBookmarked, 1.0f);
 
+    float contentBottom = curY + 30.0f + scrollY;
+    float viewH = Renderer::kTopH - 28.0f;
+    float maxScroll = std::max(0.0f, contentBottom - Renderer::kTopH + 6.0f);
+
+    if (maxScroll > 1.0f) {
+        float trackY = 28.0f;
+        float trackH = viewH - 6.0f;
+        float thumbH = std::max(22.0f, trackH * (viewH / std::max(viewH + 1.0f, viewH + maxScroll)));
+        float frac = std::max(0.0f, std::min(1.0f, scrollY / maxScroll));
+        float thumbY = trackY + frac * (trackH - thumbH);
+        r.drawPill(Renderer::kTopW - 6.0f, trackY, 3.0f, trackH, colorScaleAlpha(theme.outlineVariant, 0.45f));
+        r.drawPill(Renderer::kTopW - 6.0f, thumbY, 3.0f, thumbH, theme.primary);
+    }
+
     r.popClip();
+    return maxScroll;
 }
 
 void M3EComponents::drawSnackbar(Renderer& r, const M3EColorScheme& theme,
