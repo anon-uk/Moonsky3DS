@@ -8,7 +8,9 @@ TEST_SRCS := \
 	source/atproto/richtext.cpp \
 	source/atproto/moderation.cpp \
 	source/ui/m3e_theme.cpp \
-	source/ui/m3e_motion.cpp
+	source/ui/m3e_motion.cpp \
+	source/ui/emoji.cpp \
+	source/ui/video_player.cpp
 
 TEST_BIN := build_tests/moonsky_tests
 

@@ -85,6 +85,7 @@ struct EmbedVideo {
     std::string alt;
     int width = 0;
     int height = 0;
+    bool isGif = false;
     bool present = false;
 };
 
@@ -93,6 +94,7 @@ struct EmbedExternal {
     std::string title;
     std::string description;
     std::string thumbUrl;
+    bool isGif = false;
     bool present = false;
 };
 

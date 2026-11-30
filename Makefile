@@ -40,7 +40,7 @@ ASFLAGS         := -g $(ARCH)
 LDFLAGS          = -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections
 
 LIBS            := -lcitro2d -lcitro3d -lcurl -lmbedtls -lmbedx509 -lmbedcrypto \
-                   -ljpeg -lpng -lz -lctru -lm
+                   -ljpeg -lpng -lgif -lz -lctru -lm
 
 LIBDIRS         := $(CTRULIB) $(PORTLIBS)
 

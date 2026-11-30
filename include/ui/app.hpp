@@ -12,6 +12,7 @@
 #include "ui/m3e_motion.hpp"
 #include "ui/m3e_theme.hpp"
 #include "ui/renderer.hpp"
+#include "ui/video_player.hpp"
 
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@ enum class AppScreen {
     Composer,
     SdFilePicker,
     MediaLightbox,
+    VideoPlayer,
     Bookmarks,
     Lists,
     ListDetail,
@@ -46,6 +48,7 @@ struct AppSettings {
     ThemeMode themeMode = ThemeMode::BlueDark;
     BlueAccent accent = BlueAccent::BlueskyAzure;
     MotionScheme motionScheme = MotionScheme::Expressive;
+    bool wideTopScreen = true; // 800px wide mode on New 3DS top screen
 };
 
 struct FeedTabEntry {
@@ -68,8 +71,10 @@ public:
 private:
     // Core subsystems
     Renderer renderer_;
-    WorkerQueue worker_;
+    WorkerQueue worker_;      // Dedicated to snappy Bluesky API requests
+    WorkerQueue imageWorker_; // Dedicated to async image/GIF downloads & decodes
     ImageCache imageCache_;
+    VideoPlayer videoPlayer_;
     InputManager input_;
     BlueskyClient client_;
     Session uiSession_; // Main-thread safe snapshot of active session
@@ -79,6 +84,9 @@ private:
     bool relaunchAfterExit_ = false;
     uint64_t lastFrameMs_ = 0;
     float elapsedSec_ = 0.0f;
+    uint32_t feedRequestGen_ = 0;
+    uint32_t profileRequestGen_ = 0;
+    uint32_t searchRequestGen_ = 0;
 
     // In-app updater state
     UpdateInfo updateInfo_;
@@ -309,6 +317,7 @@ private:
     void openQuoteComposer(const PostView& target);
     void openPostActions(const PostView& post);
     void openMediaLightbox(const std::vector<EmbedImage>& imgs, int startIdx = 0);
+    void openVideoPlayer(const EmbedVideo& video);
     void openSdPicker(SdPickerTarget target);
     void refreshSdPicker();
 
@@ -349,6 +358,10 @@ private:
     void updateMediaLightbox(float dt, const InputState& in);
     void renderMediaLightboxTop();
     void renderMediaLightboxBottom();
+
+    void updateVideoPlayer(float dt, const InputState& in);
+    void renderVideoPlayerTop();
+    void renderVideoPlayerBottom();
 
     // (views_social.cpp)
     void updateExplore(float dt, const InputState& in);

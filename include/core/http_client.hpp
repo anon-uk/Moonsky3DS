@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -25,12 +26,16 @@ public:
     HttpClient();
     ~HttpClient();
 
+    HttpClient(const HttpClient&) = delete;
+    HttpClient& operator=(const HttpClient&) = delete;
+
     void setCaBundlePath(const std::string& path) { caBundlePath_ = path; }
     void setVerifyTls(bool verify) { verifyTls_ = verify; }
     void setTimeoutSeconds(long timeoutSec) { timeoutSec_ = timeoutSec; }
 
     HttpResponse get(const std::string& url,
-                     const std::map<std::string, std::string>& headers = {});
+                     const std::map<std::string, std::string>& headers = {},
+                     const std::atomic<bool>* cancelFlag = nullptr);
 
     HttpResponse postJson(const std::string& url,
                           const std::string& jsonBody,
@@ -43,7 +48,8 @@ public:
 
     HttpResponse downloadBytes(const std::string& url,
                                std::vector<uint8_t>& outBytes,
-                               size_t maxBytes = 4 * 1024 * 1024);
+                               size_t maxBytes = 4 * 1024 * 1024,
+                               const std::atomic<bool>* cancelFlag = nullptr);
 
     HttpResponse downloadFile(const std::string& url,
                               const std::string& destPath,
@@ -52,6 +58,9 @@ public:
     static std::string urlEncode(const std::string& value);
 
 private:
+    void* curlHandle_ = nullptr; // Persistent CURL* for HTTP/TLS keep-alive reuse!
+    bool caChecked_ = false;
+    bool caExists_ = false;
     std::string caBundlePath_ = "romfs:/cacert.pem";
     bool verifyTls_ = true;
     long timeoutSec_ = 20;
@@ -63,7 +72,8 @@ private:
                          const std::string& contentType,
                          const std::map<std::string, std::string>& headers,
                          std::vector<uint8_t>* binaryOut,
-                         size_t maxBytes);
+                         size_t maxBytes,
+                         const std::atomic<bool>* cancelFlag = nullptr);
 };
 
 } // namespace moonsky

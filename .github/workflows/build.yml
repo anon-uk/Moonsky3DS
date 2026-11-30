@@ -72,14 +72,15 @@ jobs:
           > Direct CIA URL encoded in QR: \`https://github.com/${REPO}/releases/download/${TAG}/Moonsky3DS.cia\`
 
           ### Included Assets
-          - **\`Moonsky3DS.cia\`** — Installable HOME Menu title for New 3DS (804 MHz CPU, L2 cache, 124 MB extended RAM, \`ir:rst\` C-Stick/ZL/ZR support, custom M3E blue banner & chime, bundled Mozilla root CA certs in RomFS).
+          - **\`Moonsky3DS.cia\`** — Installable HOME Menu title for New 3DS (804 MHz CPU, L2 cache, 124 MB extended RAM, hardware \`mvd:STD\` video decoding, \`mcu::HWC\` exact battery %, \`am:net\` in-app self-updater, minimalist crescent moon banner & chime, bundled Mozilla root CA certs in RomFS).
           - **\`Moonsky3DS_FBI_QR.png\`** — High-contrast FBI QR code for \`Moonsky3DS.cia\`.
           - **\`Moonsky3DS.3dsx\`** — Homebrew Launcher executable (\`sdmc:/3ds/Moonsky3DS/Moonsky3DS.3dsx\`).
 
           ### Highlights
-          - **New 3DS Native**: 804 MHz + L2 cache, dedicated Core 2 networking & image decoding, 128-texture PICA200 GPU cache, C-Stick scrolling/panning, ZL/ZR tab switching.
-          - **Material 3 Expressive Blue UI**: Blue Dark / Blue Light / Midnight OLED themes, 4 blue accent palettes, spatial & effects spring physics, morphing polygon loader, wavy progress bar, touch ripples.
-          - **Full Bluesky Feature Set**: Home & pinned Custom Feeds/Lists, Threads, Composer & Self-Threads with SD photo uploads + Alt Text + Threadgate/Postgate/Labels/Drafts, Explore/Search/Trends, Direct Messages (\`chat.bsky.convo.*\` with emoji reactions & requests), Notifications, Profiles (all 8 tabs + Edit Profile), Bookmarks, Lists, Starter Packs, Moderation & Safety, Multi-Account & Custom PDS support.
+          - **New 3DS Native**: 804 MHz + L2 cache, dedicated Core 2 networking & image decoding, 128-texture GPU cache with HTTP/TLS keep-alive, optional **800px Wide Mode** top screen, smooth **Left Stick** scrolling (C-Stick ignored), ZL/ZR tab switching, and live **0–100% battery** indicator.
+          - **Rich Media (Photos, GIFs, & Videos)**: Automatic Bluesky CDN \`@jpeg\` photo & avatar loading, multi-frame animated GIF playback (Tenor/Giphy & Bluesky GIFs), and hardware New 3DS H.264 (\`mvd:STD\`) Bluesky HLS video player.
+          - **Material 3 Expressive Blue UI**: Blue Dark / Blue Light / Midnight OLED themes with sharpened contrast & legible icons, distraction-free bottom screen without redundant category headers, 4 blue accent palettes, spatial & effects spring physics, and emoji/symbol rendering for 3DS fonts.
+          - **Full Bluesky Feature Set & In-App Updates**: Home & pinned Custom Feeds/Lists, Threads, Composer & Self-Threads with SD photo uploads + Alt Text + Threadgate/Postgate/Labels/Drafts, Explore/Search/Trends, Direct Messages (\`chat.bsky.convo.*\` with emoji reactions & requests), Notifications, Profiles (all 8 tabs + Edit Profile), Bookmarks, Lists, Starter Packs, Moderation & Safety, Multi-Account & Custom PDS support, and one-tap **In-App Updates**.
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

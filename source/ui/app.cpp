@@ -14,7 +14,7 @@
 namespace moonsky {
 
 MoonskyApp::MoonskyApp()
-    : imageCache_(worker_, 128) {}
+    : imageCache_(imageWorker_, 128) {}
 
 MoonskyApp::~MoonskyApp() {
     shutdown();
@@ -32,6 +32,7 @@ bool MoonskyApp::init() {
 
     if (!renderer_.init()) return false;
     worker_.start(128 * 1024);
+    imageWorker_.start(128 * 1024);
 
     client_.setOnSessionUpdated([this](const Session& updated) {
         worker_.postToMain([this, updated]() {
@@ -80,6 +81,8 @@ bool MoonskyApp::init() {
 }
 
 void MoonskyApp::shutdown() {
+    videoPlayer_.close();
+    imageWorker_.stop();
     worker_.stop();
     imageCache_.clearGpuCache();
     renderer_.shutdown();
@@ -102,6 +105,9 @@ void MoonskyApp::popScreen() {
     if (screenStack_.size() > 1) {
         AppScreen popped = screenStack_.back();
         screenStack_.pop_back();
+        if (popped == AppScreen::VideoPlayer) {
+            videoPlayer_.close();
+        }
         screenSlide_.snap(-24.0f);
         screenSlide_.setTarget(0.0f);
         if (popped == AppScreen::UserProfile && currentScreen() == AppScreen::MainTabs &&
@@ -114,6 +120,7 @@ void MoonskyApp::popScreen() {
 }
 
 void MoonskyApp::resetToScreen(AppScreen s) {
+    videoPlayer_.close();
     screenStack_.clear();
     screenStack_.push_back(s);
     screenSlide_.snap(28.0f);
@@ -123,6 +130,7 @@ void MoonskyApp::resetToScreen(AppScreen s) {
 void MoonskyApp::applyTheme() {
     theme_ = M3ETheme::build(settings_.themeMode, settings_.accent);
     M3EMotion::setScheme(settings_.motionScheme);
+    renderer_.setWideMode(settings_.wideTopScreen);
 }
 
 // =========================================================================
@@ -136,6 +144,7 @@ void MoonskyApp::loadLocalState() {
         settings_.themeMode = static_cast<ThemeMode>(std::max<int64_t>(0, std::min<int64_t>(2, sj.integer("themeMode", 0))));
         settings_.accent = static_cast<BlueAccent>(std::max<int64_t>(0, std::min<int64_t>(3, sj.integer("accent", 0))));
         settings_.motionScheme = static_cast<MotionScheme>(std::max<int64_t>(0, std::min<int64_t>(2, sj.integer("motionScheme", 0))));
+        settings_.wideTopScreen = sj.boolean("wideTopScreen", true);
     }
 
     // 2) Saved multi-accounts
@@ -200,6 +209,7 @@ void MoonskyApp::saveSettings() {
     root["themeMode"] = static_cast<int>(settings_.themeMode);
     root["accent"] = static_cast<int>(settings_.accent);
     root["motionScheme"] = static_cast<int>(settings_.motionScheme);
+    root["wideTopScreen"] = settings_.wideTopScreen;
     Storage::saveJson(Storage::settingsPath(), root);
 }
 
@@ -381,11 +391,15 @@ void MoonskyApp::pushUserPreferences() {
 
 void MoonskyApp::fetchHomeFeed(bool append) {
     if (homeFeeds_.empty()) rebuildHomeFeeds();
+    if (activeHomeFeedIdx_ < 0 || activeHomeFeedIdx_ >= static_cast<int>(homeFeeds_.size())) {
+        activeHomeFeedIdx_ = 0;
+    }
     const auto feed = homeFeeds_[activeHomeFeedIdx_];
     std::string cursor = append ? homeCursor_ : "";
     loading_ = true;
+    uint32_t gen = ++feedRequestGen_;
 
-    worker_.enqueue([this, feed, cursor, append]() {
+    worker_.enqueue([this, feed, cursor, append, gen]() {
         PagedPosts res;
         if (feed.type == "timeline") {
             res = client_.getTimeline(cursor, 25);
@@ -394,7 +408,8 @@ void MoonskyApp::fetchHomeFeed(bool append) {
         } else {
             res = client_.getFeed(feed.uri, cursor, 25);
         }
-        worker_.postToMain([this, res = std::move(res), append]() mutable {
+        worker_.postToMain([this, res = std::move(res), append, gen]() mutable {
+            if (gen != feedRequestGen_) return; // Discard stale response from switched feed!
             loading_ = false;
             if (!res.ok()) {
                 snackbar_.show(res.error, true);
@@ -442,12 +457,14 @@ void MoonskyApp::performSearch(bool append) {
     std::string q = searchQuery_;
     std::string sort = searchSort_;
     std::string cur = append ? searchPostsCursor_ : "";
+    uint32_t gen = ++searchRequestGen_;
 
-    worker_.enqueue([this, q, sort, cur, append]() {
+    worker_.enqueue([this, q, sort, cur, append, gen]() {
         auto posts = client_.searchPosts(q, sort, cur, 25);
         PagedActors actors;
         if (!append) actors = client_.searchActors(q, "", 20);
-        worker_.postToMain([this, posts = std::move(posts), actors = std::move(actors), append]() mutable {
+        worker_.postToMain([this, posts = std::move(posts), actors = std::move(actors), append, gen]() mutable {
+            if (gen != searchRequestGen_) return;
             loading_ = false;
             if (!posts.ok()) {
                 snackbar_.show(posts.error, true);
@@ -620,13 +637,14 @@ void MoonskyApp::fetchProfile(const std::string& actor, bool isOwn) {
 }
 
 void MoonskyApp::fetchProfileContent(bool append) {
-    std::string actor = viewingOwnProfile_ ? client_.session().did : viewedProfile_.did;
+    std::string actor = viewingOwnProfile_ ? uiSession_.did : viewedProfile_.did;
     if (actor.empty()) return;
     int tab = profileSubTab_;
     std::string cur = append ? profileCursor_ : "";
     loading_ = true;
+    uint32_t gen = ++profileRequestGen_;
 
-    worker_.enqueue([this, actor, tab, cur, append]() {
+    worker_.enqueue([this, actor, tab, cur, append, gen]() {
         if (tab <= 4) {
             PagedPosts res;
             if (tab == 0) res = client_.getAuthorFeed(actor, "posts_no_replies", cur, 25);
@@ -635,7 +653,8 @@ void MoonskyApp::fetchProfileContent(bool append) {
             else if (tab == 3) res = client_.getAuthorFeed(actor, "posts_with_video", cur, 25);
             else res = client_.getActorLikes(actor, cur, 25);
 
-            worker_.postToMain([this, res = std::move(res), append]() mutable {
+            worker_.postToMain([this, res = std::move(res), append, gen]() mutable {
+                if (gen != profileRequestGen_) return;
                 loading_ = false;
                 if (!append) {
                     profilePosts_.clear();
@@ -649,7 +668,8 @@ void MoonskyApp::fetchProfileContent(bool append) {
             std::vector<FeedGenerator> fgs;
             std::string err;
             client_.getActorFeeds(actor, fgs, err, 25);
-            worker_.postToMain([this, fgs = std::move(fgs)]() mutable {
+            worker_.postToMain([this, fgs = std::move(fgs), gen]() mutable {
+                if (gen != profileRequestGen_) return;
                 loading_ = false;
                 profileFeeds_ = std::move(fgs);
                 profileSelectedIdx_ = 0;
@@ -658,7 +678,8 @@ void MoonskyApp::fetchProfileContent(bool append) {
             std::vector<GraphList> lists;
             std::string err;
             client_.getLists(actor, lists, err, 25);
-            worker_.postToMain([this, lists = std::move(lists)]() mutable {
+            worker_.postToMain([this, lists = std::move(lists), gen]() mutable {
+                if (gen != profileRequestGen_) return;
                 loading_ = false;
                 profileLists_ = std::move(lists);
                 profileSelectedIdx_ = 0;
@@ -667,7 +688,8 @@ void MoonskyApp::fetchProfileContent(bool append) {
             std::vector<StarterPack> sps;
             std::string err;
             client_.getActorStarterPacks(actor, sps, err, 20);
-            worker_.postToMain([this, sps = std::move(sps)]() mutable {
+            worker_.postToMain([this, sps = std::move(sps), gen]() mutable {
+                if (gen != profileRequestGen_) return;
                 loading_ = false;
                 profileStarterPacks_ = std::move(sps);
                 profileSelectedIdx_ = 0;
@@ -885,6 +907,7 @@ void MoonskyApp::syncPostMutation(const PostView& updated) {
 
 void MoonskyApp::toggleLike(PostView& post) {
     likePop_.impulse(6.5f); // Expressive bouncy heart pop!
+    PostView original = post;
     bool currentlyLiked = post.isLiked();
     std::string uri = post.uri;
     std::string cid = post.cid;
@@ -900,7 +923,7 @@ void MoonskyApp::toggleLike(PostView& post) {
     syncPostMutation(post);
 
     PostView snapshot = post;
-    worker_.enqueue([this, currentlyLiked, uri, cid, oldLikeUri, snapshot]() mutable {
+    worker_.enqueue([this, currentlyLiked, uri, cid, oldLikeUri, snapshot, original]() mutable {
         std::string err;
         bool ok = false;
         if (currentlyLiked) {
@@ -910,10 +933,11 @@ void MoonskyApp::toggleLike(PostView& post) {
             ok = client_.likePost(uri, cid, newUri, err);
             if (ok) snapshot.viewerLikeUri = newUri;
         }
-        worker_.postToMain([this, ok, snapshot, err]() {
+        worker_.postToMain([this, ok, snapshot, original, err]() {
             if (ok) {
                 syncPostMutation(snapshot);
             } else {
+                syncPostMutation(original);
                 snackbar_.show("Like failed: " + err, true);
             }
         });
@@ -922,6 +946,7 @@ void MoonskyApp::toggleLike(PostView& post) {
 
 void MoonskyApp::toggleRepost(PostView& post) {
     repostPop_.impulse(6.0f);
+    PostView original = post;
     bool currentlyReposted = post.isReposted();
     std::string uri = post.uri;
     std::string cid = post.cid;
@@ -937,7 +962,7 @@ void MoonskyApp::toggleRepost(PostView& post) {
     syncPostMutation(post);
 
     PostView snapshot = post;
-    worker_.enqueue([this, currentlyReposted, uri, cid, oldRepUri, snapshot]() mutable {
+    worker_.enqueue([this, currentlyReposted, uri, cid, oldRepUri, snapshot, original]() mutable {
         std::string err;
         bool ok = false;
         if (currentlyReposted) {
@@ -947,11 +972,12 @@ void MoonskyApp::toggleRepost(PostView& post) {
             ok = client_.repostPost(uri, cid, newUri, err);
             if (ok) snapshot.viewerRepostUri = newUri;
         }
-        worker_.postToMain([this, ok, snapshot, err]() {
+        worker_.postToMain([this, ok, snapshot, original, err]() {
             if (ok) {
                 syncPostMutation(snapshot);
                 snackbar_.show(snapshot.isReposted() ? "Reposted!" : "Removed repost");
             } else {
+                syncPostMutation(original);
                 snackbar_.show("Repost failed: " + err, true);
             }
         });
@@ -959,6 +985,7 @@ void MoonskyApp::toggleRepost(PostView& post) {
 }
 
 void MoonskyApp::toggleBookmark(PostView& post) {
+    PostView original = post;
     bool cur = post.viewerBookmarked;
     post.viewerBookmarked = !cur;
     post.bookmarkCount = std::max<int64_t>(0, post.bookmarkCount + (cur ? -1 : 1));
@@ -966,12 +993,15 @@ void MoonskyApp::toggleBookmark(PostView& post) {
 
     std::string uri = post.uri;
     std::string cid = post.cid;
-    worker_.enqueue([this, cur, uri, cid]() {
+    worker_.enqueue([this, cur, uri, cid, original]() {
         std::string err;
         bool ok = cur ? client_.deleteBookmark(uri, err) : client_.createBookmark(uri, cid, err);
-        worker_.postToMain([this, ok, cur, err]() {
+        worker_.postToMain([this, ok, cur, original, err]() {
             if (ok) snackbar_.show(cur ? "Removed bookmark" : "Saved to Bookmarks");
-            else snackbar_.show("Bookmark error: " + err, true);
+            else {
+                syncPostMutation(original);
+                snackbar_.show("Bookmark error: " + err, true);
+            }
         });
     });
 }
@@ -985,8 +1015,12 @@ void MoonskyApp::toggleFollow(ActorProfile& actor) {
     worker_.enqueue([this, cur, did, oldUri]() {
         std::string err, newUri;
         bool ok = cur ? client_.unfollow(oldUri, err) : client_.follow(did, newUri, err);
-        worker_.postToMain([this, ok, cur, did, newUri, err]() {
+        worker_.postToMain([this, ok, cur, did, oldUri, newUri, err]() {
             if (!ok) {
+                if (viewedProfile_.did == did) viewedProfile_.viewerFollowingUri = oldUri;
+                for (auto& a : actorListItems_) if (a.did == did) a.viewerFollowingUri = oldUri;
+                for (auto& a : searchActors_) if (a.did == did) a.viewerFollowingUri = oldUri;
+                for (auto& a : suggestedActors_) if (a.did == did) a.viewerFollowingUri = oldUri;
                 snackbar_.show("Follow error: " + err, true);
                 return;
             }
@@ -1023,7 +1057,7 @@ void MoonskyApp::publishCurrentDraft() {
 }
 
 // =========================================================================
-// Composer / Lightbox / Modals Helpers
+// Composer / Lightbox / Video / Modals Helpers
 // =========================================================================
 
 void MoonskyApp::openNewPostComposer() {
@@ -1074,6 +1108,15 @@ void MoonskyApp::openMediaLightbox(const std::vector<EmbedImage>& imgs, int star
     lightboxPanX_ = 0.0f;
     lightboxPanY_ = 0.0f;
     pushScreen(AppScreen::MediaLightbox);
+}
+
+void MoonskyApp::openVideoPlayer(const EmbedVideo& video) {
+    if (!video.present || video.playlistUrl.empty()) {
+        snackbar_.show("No playable video stream available", true);
+        return;
+    }
+    videoPlayer_.open(video, video.isGif);
+    pushScreen(AppScreen::VideoPlayer);
 }
 
 void MoonskyApp::openSdPicker(SdPickerTarget target) {
@@ -1163,7 +1206,9 @@ void MoonskyApp::handleMainNavInput(const InputState& in) {
 void MoonskyApp::update(float dt) {
     elapsedSec_ += dt;
     worker_.pumpMainThread(16);
+    imageWorker_.pumpMainThread(12);
     imageCache_.update(dt);
+    videoPlayer_.update(dt);
     loader_.update(dt);
     snackbar_.update(dt);
     touchRipple_.update(dt);
@@ -1213,6 +1258,7 @@ void MoonskyApp::update(float dt) {
         case AppScreen::Composer: updateComposer(dt, in); break;
         case AppScreen::SdFilePicker: updateSdPicker(dt, in); break;
         case AppScreen::MediaLightbox: updateMediaLightbox(dt, in); break;
+        case AppScreen::VideoPlayer: updateVideoPlayer(dt, in); break;
         case AppScreen::Bookmarks: updateBookmarks(dt, in); break;
         case AppScreen::Lists: updateLists(dt, in); break;
         case AppScreen::ListDetail: updateListDetail(dt, in); break;
@@ -1255,6 +1301,7 @@ void MoonskyApp::renderTopScreen() {
         case AppScreen::Composer: renderComposerTop(); break;
         case AppScreen::SdFilePicker: renderSdPickerTop(); break;
         case AppScreen::MediaLightbox: renderMediaLightboxTop(); break;
+        case AppScreen::VideoPlayer: renderVideoPlayerTop(); break;
         case AppScreen::Bookmarks: renderBookmarksTop(); break;
         case AppScreen::Lists: renderListsTop(); break;
         case AppScreen::ListDetail: renderListDetailTop(); break;
@@ -1268,7 +1315,7 @@ void MoonskyApp::renderTopScreen() {
     }
 
     // Expressive morphing polygon loader badge in top-right when background network is active
-    if (loading_ && scr != AppScreen::MediaLightbox) {
+    if (loading_ && scr != AppScreen::MediaLightbox && scr != AppScreen::VideoPlayer) {
         renderer_.drawPill(Renderer::kTopW - 34.0f, 28.0f, 26.0f, 26.0f,
                            colorScaleAlpha(theme_.primaryContainer, 0.92f));
         renderer_.drawMorphingLoader(Renderer::kTopW - 21.0f, 41.0f, 7.5f, loader_, theme_.primary);
@@ -1312,6 +1359,7 @@ void MoonskyApp::renderBottomScreen() {
         case AppScreen::Composer: renderComposerBottom(); break;
         case AppScreen::SdFilePicker: renderSdPickerBottom(); break;
         case AppScreen::MediaLightbox: renderMediaLightboxBottom(); break;
+        case AppScreen::VideoPlayer: renderVideoPlayerBottom(); break;
         case AppScreen::Bookmarks: renderBookmarksBottom(); break;
         case AppScreen::Lists: renderListsBottom(); break;
         case AppScreen::ListDetail: renderListDetailBottom(); break;

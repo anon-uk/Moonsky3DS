@@ -68,7 +68,13 @@ void HttpClient::globalCleanup() {
 }
 
 HttpClient::HttpClient() = default;
-HttpClient::~HttpClient() = default;
+
+HttpClient::~HttpClient() {
+    if (curlHandle_) {
+        curl_easy_cleanup(static_cast<CURL*>(curlHandle_));
+        curlHandle_ = nullptr;
+    }
+}
 
 std::string HttpClient::urlEncode(const std::string& value) {
     static const char* kHex = "0123456789ABCDEF";
@@ -88,15 +94,16 @@ std::string HttpClient::urlEncode(const std::string& value) {
 }
 
 HttpResponse HttpClient::get(const std::string& url,
-                             const std::map<std::string, std::string>& headers) {
-    return perform("GET", url, nullptr, 0, "", headers, nullptr, 4 * 1024 * 1024);
+                             const std::map<std::string, std::string>& headers,
+                             const std::atomic<bool>* cancelFlag) {
+    return perform("GET", url, nullptr, 0, "", headers, nullptr, 4 * 1024 * 1024, cancelFlag);
 }
 
 HttpResponse HttpClient::postJson(const std::string& url,
                                   const std::string& jsonBody,
                                   const std::map<std::string, std::string>& headers) {
     return perform("POST", url, jsonBody.data(), jsonBody.size(),
-                   "application/json", headers, nullptr, 4 * 1024 * 1024);
+                   "application/json", headers, nullptr, 4 * 1024 * 1024, nullptr);
 }
 
 HttpResponse HttpClient::postBinary(const std::string& url,
@@ -104,14 +111,15 @@ HttpResponse HttpClient::postBinary(const std::string& url,
                                     const std::string& contentType,
                                     const std::map<std::string, std::string>& headers) {
     return perform("POST", url, data.data(), data.size(),
-                   contentType, headers, nullptr, 4 * 1024 * 1024);
+                   contentType, headers, nullptr, 4 * 1024 * 1024, nullptr);
 }
 
 HttpResponse HttpClient::downloadBytes(const std::string& url,
                                        std::vector<uint8_t>& outBytes,
-                                       size_t maxBytes) {
+                                       size_t maxBytes,
+                                       const std::atomic<bool>* cancelFlag) {
     outBytes.clear();
-    return perform("GET", url, nullptr, 0, "", {}, &outBytes, maxBytes);
+    return perform("GET", url, nullptr, 0, "", {}, &outBytes, maxBytes, cancelFlag);
 }
 
 HttpResponse HttpClient::downloadFile(const std::string& url,
@@ -150,7 +158,7 @@ HttpResponse HttpClient::downloadFile(const std::string& url,
     };
 
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Moonsky3DS/1.1 (Nintendo 3DS; ATProto)");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Moonsky3DS/1.2 (New Nintendo 3DS; ATProto)");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
@@ -201,30 +209,50 @@ HttpResponse HttpClient::perform(const std::string& method,
                                  const std::string& contentType,
                                  const std::map<std::string, std::string>& headers,
                                  std::vector<uint8_t>* binaryOut,
-                                 size_t maxBytes) {
+                                 size_t maxBytes,
+                                 const std::atomic<bool>* cancelFlag) {
     HttpResponse resp;
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        resp.error = "Failed to initialize libcurl handle";
+    if (cancelFlag && cancelFlag->load()) {
+        resp.error = "Canceled";
         return resp;
     }
 
+    CURL* curl = static_cast<CURL*>(curlHandle_);
+    if (!curl) {
+        curl = curl_easy_init();
+        if (!curl) {
+            resp.error = "Failed to initialize libcurl handle";
+            return resp;
+        }
+        curlHandle_ = curl;
+    } else {
+        curl_easy_reset(curl);
+    }
+
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Moonsky3DS/1.0 (Nintendo 3DS; ATProto)");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Moonsky3DS/1.2 (New Nintendo 3DS; ATProto)");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "gzip, deflate");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 12L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSec_);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 32768L);
 
     if (verifyTls_) {
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
         if (!caBundlePath_.empty()) {
-            FILE* f = std::fopen(caBundlePath_.c_str(), "rb");
-            if (f) {
-                std::fclose(f);
+            if (!caChecked_) {
+                FILE* f = std::fopen(caBundlePath_.c_str(), "rb");
+                if (f) {
+                    std::fclose(f);
+                    caExists_ = true;
+                }
+                caChecked_ = true;
+            }
+            if (caExists_) {
                 curl_easy_setopt(curl, CURLOPT_CAINFO, caBundlePath_.c_str());
             }
         }
@@ -265,6 +293,17 @@ HttpResponse HttpClient::perform(const std::string& method,
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, headerCb);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &resp.headers);
 
+    if (cancelFlag) {
+        auto cancelCb = [](void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+            auto* flag = static_cast<const std::atomic<bool>*>(clientp);
+            return (flag && flag->load()) ? 1 : 0;
+        };
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION,
+                         static_cast<int(*)(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t)>(cancelCb));
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<std::atomic<bool>*>(cancelFlag));
+    }
+
     CURLcode res = curl_easy_perform(curl);
     if (res != CURLE_OK) {
         resp.error = curl_easy_strerror(res);
@@ -273,7 +312,6 @@ HttpResponse HttpClient::perform(const std::string& method,
     }
 
     if (hdrList) curl_slist_free_all(hdrList);
-    curl_easy_cleanup(curl);
     return resp;
 }
 

@@ -16,6 +16,15 @@
 
 namespace moonsky {
 
+struct CachedImageFrame {
+    int delayMs = 100;
+#ifdef __3DS__
+    C3D_Tex tex{};
+    Tex3DS_SubTexture subtex{};
+    C2D_Image image{};
+#endif
+};
+
 struct CachedImage {
     std::string url;
     int origW = 0;
@@ -24,33 +33,47 @@ struct CachedImage {
     int texH = 0;
     bool ready = false;
     bool failed = false;
-    float fadeAlpha = 0.0f; // Smooth M3E Effects fade-in once loaded
+    bool isAnimated = false;
+    float fadeAlpha = 0.0f;
+
+    // Multi-frame animation support (for real animated GIFs!)
+    std::vector<CachedImageFrame> frames;
+    size_t currentFrame = 0;
+    float frameTimerMs = 0.0f;
+    std::list<std::string>::iterator lruIt;
 
 #ifdef __3DS__
-    C3D_Tex tex{};
-    Tex3DS_SubTexture subtex{};
-    C2D_Image image{};
+    const C2D_Image& currentImage() const {
+        return frames[currentFrame < frames.size() ? currentFrame : 0].image;
+    }
 #endif
 };
 
+class HttpClient;
+
 class ImageCache {
 public:
-    explicit ImageCache(WorkerQueue& worker, size_t maxEntries = 48);
+    explicit ImageCache(WorkerQueue& worker, size_t maxEntries = 128);
     ~ImageCache();
 
-    // Request image by URL; returns pointer if already GPU-ready, else schedules async download+decode
+    // Request image/GIF by URL; returns pointer if already GPU-ready, else schedules async download+decode
     CachedImage* getOrRequest(const std::string& url, int maxDim = 256, bool circularMask = false);
 
-    // Must be called each frame on main thread to upload finished CPU-decoded textures to GPU & fade in
+    // Must be called each frame on main thread to advance GIF animations & fade-ins
     void update(float dt);
 
-    // Free all GPU textures (e.g. on logout or clear cache)
+    // Free all GPU textures
     void clearGpuCache();
 
     // Save raw image bytes from URL/cache to SD downloads directory
     bool saveToDownloads(const std::string& url, std::string& savedPathOut);
 
 private:
+    struct DecodedFrame {
+        int delayMs = 100;
+        std::vector<uint32_t> tiledAbgr;
+    };
+
     struct DecodedUpload {
         std::string key;
         std::string url;
@@ -58,11 +81,12 @@ private:
         int imgH = 0;
         int texW = 0;
         int texH = 0;
-        std::vector<uint32_t> tiledAbgr; // Pre-swizzled PICA200 8x8 Morton buffer
+        std::vector<DecodedFrame> frames;
         bool ok = false;
     };
 
     WorkerQueue& worker_;
+    HttpClient* workerHttp_ = nullptr; // Used solely on image worker thread for TLS keep-alive!
     size_t maxEntries_;
 
     std::list<std::string> lru_;

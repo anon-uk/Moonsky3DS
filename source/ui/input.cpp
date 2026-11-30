@@ -21,14 +21,14 @@ bool InputState::pressedZL() const { return (down & KEY_ZL) != 0; }
 bool InputState::pressedZR() const { return (down & KEY_ZR) != 0; }
 bool InputState::pressedStart() const { return (down & KEY_START) != 0; }
 bool InputState::pressedSelect() const { return (down & KEY_SELECT) != 0; }
-bool InputState::pressedUp() const { return (down & (KEY_DUP | KEY_CPAD_UP)) != 0; }
-bool InputState::pressedDown() const { return (down & (KEY_DDOWN | KEY_CPAD_DOWN)) != 0; }
-bool InputState::pressedLeft() const { return (down & (KEY_DLEFT | KEY_CPAD_LEFT)) != 0; }
-bool InputState::pressedRight() const { return (down & (KEY_DRIGHT | KEY_CPAD_RIGHT)) != 0; }
-bool InputState::heldUp() const { return (held & (KEY_DUP | KEY_CPAD_UP)) != 0; }
-bool InputState::heldDown() const { return (held & (KEY_DDOWN | KEY_CPAD_DOWN)) != 0; }
-bool InputState::heldLeft() const { return (held & (KEY_DLEFT | KEY_CPAD_LEFT)) != 0; }
-bool InputState::heldRight() const { return (held & (KEY_DRIGHT | KEY_CPAD_RIGHT)) != 0; }
+bool InputState::pressedUp() const { return (down & KEY_DUP) != 0; }
+bool InputState::pressedDown() const { return (down & KEY_DDOWN) != 0; }
+bool InputState::pressedLeft() const { return (down & KEY_DLEFT) != 0; }
+bool InputState::pressedRight() const { return (down & KEY_DRIGHT) != 0; }
+bool InputState::heldUp() const { return (held & KEY_DUP) != 0; }
+bool InputState::heldDown() const { return (held & KEY_DDOWN) != 0; }
+bool InputState::heldLeft() const { return (held & KEY_DLEFT) != 0; }
+bool InputState::heldRight() const { return (held & KEY_DRIGHT) != 0; }
 #else
 bool InputState::pressedA() const { return false; }
 bool InputState::pressedB() const { return false; }
@@ -61,22 +61,18 @@ void InputManager::update(float dt) {
     state_.held = hidKeysHeld();
     state_.up = hidKeysUp();
 
-    // Circle Pad
+    // Left Stick (Circle Pad) -> dedicated smooth scrolling (C-Stick is completely ignored!)
     circlePosition cpad{};
     hidCircleRead(&cpad);
     auto normStick = [](s16 v) -> float {
         float f = static_cast<float>(v) / 156.0f;
-        if (std::fabs(f) < 0.16f) return 0.0f;
-        return f < -1.0f ? -1.0f : (f > 1.0f ? 1.0f : f);
+        if (std::fabs(f) < 0.18f) return 0.0f;
+        float mag = (std::fabs(f) - 0.18f) / 0.82f;
+        if (mag > 1.0f) mag = 1.0f;
+        return f < 0.0f ? -mag : mag;
     };
     state_.cpadX = normStick(cpad.dx);
     state_.cpadY = normStick(cpad.dy);
-
-    // New 3DS C-Stick!
-    circlePosition cstick{};
-    hidCstickRead(&cstick);
-    state_.cstickX = normStick(cstick.dx);
-    state_.cstickY = normStick(cstick.dy);
 
     // Touchscreen
     touchPosition tp{};

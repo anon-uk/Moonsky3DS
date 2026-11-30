@@ -3,8 +3,10 @@
 #include "atproto/richtext.hpp"
 #include "core/json.hpp"
 #include "core/time_util.hpp"
+#include "ui/emoji.hpp"
 #include "ui/m3e_motion.hpp"
 #include "ui/m3e_theme.hpp"
+#include "ui/video_player.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -222,6 +224,96 @@ void testSemverUpdater() {
     ASSERT_TRUE(!isNewer("1.1.0", "v1.0.9"));
 }
 
+void testEmojiAndImageUrls() {
+    // Pure ASCII fast path
+    ASSERT_EQ(sanitizeFor3dsFont("Hello 3DS!"), std::string("Hello 3DS!"));
+
+    // Smart quotes, dashes, arrows, emojis, ZWJ/VS removal
+    std::string raw = "\xE2\x80\x9CHello\xE2\x80\x9D \xE2\x80\x94 \xE2\x86\x92 \xE2\x9D\xA4\xEF\xB8\x8F \xF0\x9F\x94\xA5 \xF0\x9F\x98\x82";
+    std::string clean = sanitizeFor3dsFont(raw);
+    ASSERT_TRUE(clean.find("\"Hello\"") != std::string::npos);
+    ASSERT_TRUE(clean.find("->") != std::string::npos);
+    ASSERT_TRUE(clean.find("\xE2\x99\xA5") != std::string::npos); // native 3DS ♥
+    ASSERT_TRUE(clean.find("[fire]") != std::string::npos);
+    ASSERT_TRUE(clean.find("xD") != std::string::npos);
+    ASSERT_TRUE(clean.find("\xEF\xB8\x8F") == std::string::npos); // variation selector stripped
+
+    // Bluesky CDN WebP -> @jpeg normalization
+    std::string noSuffix = "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafkrei123";
+    ASSERT_EQ(normalizeImageUrlFor3ds(noSuffix),
+              std::string("https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafkrei123@jpeg"));
+
+    std::string webpUrl = "https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:abc/bafkrei123@webp";
+    ASSERT_EQ(normalizeImageUrlFor3ds(webpUrl),
+              std::string("https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:abc/bafkrei123@jpeg"));
+
+    std::string jpegUrl = "https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:abc/bafkrei123@jpeg";
+    ASSERT_EQ(normalizeImageUrlFor3ds(jpegUrl), jpegUrl);
+
+    std::string tenorWebp = "https://media.tenor.com/xyz123/funny.webp";
+    ASSERT_EQ(normalizeImageUrlFor3ds(tenorWebp), std::string("https://media.tenor.com/xyz123/funny.gif"));
+}
+
+void testHlsVideoDemuxer() {
+    std::string master =
+        "#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n"
+        "720p/video.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=860000,RESOLUTION=640x360\n"
+        "360p/video.m3u8\n";
+    std::string varUrl = VideoPlayer::selectHlsVariant(master, "https://video.bsky.app/watch/did/cid/playlist.m3u8");
+    ASSERT_EQ(varUrl, std::string("https://video.bsky.app/watch/did/cid/360p/video.m3u8"));
+
+    std::string variant =
+        "#EXTM3U\n"
+        "#EXTINF:6.0,\n"
+        "video0.ts\n"
+        "#EXTINF:5.5,\n"
+        "video1.ts\n"
+        "#EXT-X-ENDLIST\n";
+    auto segs = VideoPlayer::parseHlsSegments(variant, varUrl);
+    ASSERT_EQ(segs.size(), static_cast<size_t>(2));
+    ASSERT_EQ(segs[0], std::string("https://video.bsky.app/watch/did/cid/360p/video0.ts"));
+    ASSERT_EQ(segs[1], std::string("https://video.bsky.app/watch/did/cid/360p/video1.ts"));
+
+    // Synthesize minimal 3-packet MPEG-TS (PAT -> PMT PID 0x100 -> H.264 PID 0x101 PES -> NAL)
+    std::vector<uint8_t> ts(188 * 3, 0xFF);
+    // Packet 0: PAT (PID 0x0000, PUSI=1, AFC=1)
+    ts[0] = 0x47; ts[1] = 0x40; ts[2] = 0x00; ts[3] = 0x10;
+    ts[4] = 0x00; // pointer field
+    ts[5] = 0x00; // table_id PAT
+    ts[6] = 0xB0; ts[7] = 0x0D; // section_length = 13 (5 header + 4 prog + 4 crc)
+    ts[13] = 0x00; ts[14] = 0x01; // program_number = 1
+    ts[15] = 0xE1; ts[16] = 0x00; // PMT PID = 0x0100
+
+    // Packet 1: PMT (PID 0x0100, PUSI=1, AFC=1)
+    uint8_t* p1 = ts.data() + 188;
+    p1[0] = 0x47; p1[1] = 0x41; p1[2] = 0x00; p1[3] = 0x10;
+    p1[4] = 0x00; // pointer
+    p1[5] = 0x02; // table_id PMT
+    p1[6] = 0xB0; p1[7] = 0x12; // section_length = 18 (9 header + 5 stream + 4 crc)
+    p1[15] = 0xF0; p1[16] = 0x00; // program_info_length = 0
+    p1[17] = 0x1B; // H.264 stream_type
+    p1[18] = 0xE1; p1[19] = 0x01; // elem PID = 0x0101
+    p1[20] = 0xF0; p1[21] = 0x00; // es_info_length = 0
+
+    // Packet 2: Video PES (PID 0x0101, PUSI=1, AFC=1) containing H.264 SPS NAL
+    uint8_t* p2 = ts.data() + 376;
+    p2[0] = 0x47; p2[1] = 0x41; p2[2] = 0x01; p2[3] = 0x10;
+    p2[4] = 0x00; p2[5] = 0x00; p2[6] = 0x01; p2[7] = 0xE0; // PES start code + stream id
+    p2[12] = 0x00; // PES header data length = 0
+    p2[13] = 0x00; p2[14] = 0x00; p2[15] = 0x00; p2[16] = 0x01; p2[17] = 0x67; // SPS NAL!
+
+    std::vector<uint8_t> h264;
+    VideoPlayer::demuxMpegTsH264(ts, h264);
+    ASSERT_TRUE(h264.size() >= 5);
+    ASSERT_EQ(h264[0], static_cast<uint8_t>(0x00));
+    ASSERT_EQ(h264[1], static_cast<uint8_t>(0x00));
+    ASSERT_EQ(h264[2], static_cast<uint8_t>(0x00));
+    ASSERT_EQ(h264[3], static_cast<uint8_t>(0x01));
+    ASSERT_EQ(h264[4], static_cast<uint8_t>(0x67));
+}
+
 } // namespace
 
 int main() {
@@ -231,6 +323,8 @@ int main() {
     testM3EMotionAndTheme();
     testTimeAndCounts();
     testSemverUpdater();
+    testEmojiAndImageUrls();
+    testHlsVideoDemuxer();
 
     std::printf("Moonsky3DS Unit Tests: %d run, %d failed\n", gTestsRun, gTestsFailed);
     return gTestsFailed == 0 ? 0 : 1;

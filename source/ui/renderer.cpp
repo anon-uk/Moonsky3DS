@@ -1,5 +1,6 @@
 #include "ui/renderer.hpp"
 #include "atproto/richtext.hpp"
+#include "ui/emoji.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -11,88 +12,25 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kZ = 0.5f;
+constexpr size_t kWrapCacheSize = 128;
 
-std::vector<std::string> wrapLines(Renderer& r, const std::string& text, float maxW, float scale, int maxLines) {
-    std::vector<std::string> lines;
-    if (text.empty()) return lines;
-
-    size_t pos = 0;
-    while (pos <= text.size()) {
-        size_t nl = text.find('\n', pos);
-        std::string para = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
-
-        if (para.empty()) {
-            lines.push_back("");
-        } else {
-            std::string cur;
-            size_t i = 0;
-            while (i < para.size()) {
-                // Skip leading spaces on new wrapped lines
-                while (i < para.size() && para[i] == ' ' && cur.empty()) ++i;
-                if (i >= para.size()) break;
-
-                size_t sp = para.find(' ', i);
-                std::string word = (sp == std::string::npos) ? para.substr(i) : para.substr(i, sp - i);
-                i = (sp == std::string::npos) ? para.size() : sp + 1;
-
-                std::string candidate = cur.empty() ? word : (cur + " " + word);
-                if (r.measureText(candidate, scale) <= maxW) {
-                    cur = std::move(candidate);
-                } else {
-                    if (!cur.empty()) {
-                        lines.push_back(std::move(cur));
-                        cur.clear();
-                        if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) return lines;
-                    }
-                    // Break very long single word (e.g. URL) by characters
-                    if (r.measureText(word, scale) > maxW) {
-                        std::string chunk;
-                        size_t wi = 0;
-                        while (wi < word.size()) {
-                            // Step one UTF-8 codepoint
-                            size_t cpLen = 1;
-                            unsigned char lead = static_cast<unsigned char>(word[wi]);
-                            if ((lead & 0xE0) == 0xC0) cpLen = 2;
-                            else if ((lead & 0xF0) == 0xE0) cpLen = 3;
-                            else if ((lead & 0xF8) == 0xF0) cpLen = 4;
-                            if (wi + cpLen > word.size()) cpLen = word.size() - wi;
-
-                            std::string next = chunk + word.substr(wi, cpLen);
-                            if (!chunk.empty() && r.measureText(next, scale) > maxW) {
-                                lines.push_back(std::move(chunk));
-                                chunk = word.substr(wi, cpLen);
-                                if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) return lines;
-                            } else {
-                                chunk = std::move(next);
-                            }
-                            wi += cpLen;
-                        }
-                        cur = std::move(chunk);
-                    } else {
-                        cur = std::move(word);
-                    }
-                }
-            }
-            if (!cur.empty()) {
-                lines.push_back(std::move(cur));
-            }
-        }
-
-        if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) {
-            lines.resize(static_cast<size_t>(maxLines));
-            return lines;
-        }
-        if (nl == std::string::npos) break;
-        pos = nl + 1;
+uint64_t fnv1a64(const std::string& s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
     }
-    return lines;
+    return h;
 }
 
 } // namespace
 
 bool Renderer::init() {
+    wrapCache_.assign(kWrapCacheSize, WrapCacheEntry{});
+    wrapCacheCursor_ = 0;
 #ifdef __3DS__
     gfxInitDefault();
+    gfxSet3D(false);
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2);
     C2D_Init(16384);
     C2D_Prepare();
@@ -107,6 +45,26 @@ bool Renderer::init() {
 #endif
 }
 
+void Renderer::setWideMode(bool enable) {
+    if (wideMode_ == enable) return;
+    wideMode_ = enable;
+#ifdef __3DS__
+    if (topTarget_) {
+        C3D_RenderTargetDelete(topTarget_);
+        topTarget_ = nullptr;
+    }
+    gfxSet3D(false);
+    gfxSetWide(enable);
+    topTarget_ = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    if (!topTarget_ && enable) {
+        // Fallback safely to 400px if wide target creation ever fails (e.g. Old 2DS)
+        wideMode_ = false;
+        gfxSetWide(false);
+        topTarget_ = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    }
+#endif
+}
+
 void Renderer::shutdown() {
 #ifdef __3DS__
     if (measureBuf_) {
@@ -116,6 +74,14 @@ void Renderer::shutdown() {
     if (textBuf_) {
         C2D_TextBufDelete(textBuf_);
         textBuf_ = nullptr;
+    }
+    if (topTarget_) {
+        C3D_RenderTargetDelete(topTarget_);
+        topTarget_ = nullptr;
+    }
+    if (botTarget_) {
+        C3D_RenderTargetDelete(botTarget_);
+        botTarget_ = nullptr;
     }
     C2D_Fini();
     C3D_Fini();
@@ -134,10 +100,15 @@ void Renderer::beginFrame() {
 void Renderer::beginTopScreen(uint32_t clearColor) {
     curScreenW_ = kTopW;
     curScreenH_ = kTopH;
+    onTopScreen_ = true;
     clipStack_.clear();
 #ifdef __3DS__
     C2D_TargetClear(topTarget_, clearColor);
     C2D_SceneBegin(topTarget_);
+    if (wideMode_) {
+        // Render 400x240 logical coordinates at full 800x240 physical sharpness!
+        C2D_SceneSize(400, 240, true);
+    }
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 #endif
 }
@@ -145,6 +116,7 @@ void Renderer::beginTopScreen(uint32_t clearColor) {
 void Renderer::beginBottomScreen(uint32_t clearColor) {
     curScreenW_ = kBotW;
     curScreenH_ = kBotH;
+    onTopScreen_ = false;
     clipStack_.clear();
 #ifdef __3DS__
     C2D_TargetClear(botTarget_, clearColor);
@@ -193,11 +165,13 @@ void Renderer::applyCurrentClip() {
     int sx1 = std::max(0, std::min(static_cast<int>(curScreenW_), static_cast<int>(std::ceil(r.x + r.w))));
     int sy1 = std::max(0, std::min(static_cast<int>(curScreenH_), static_cast<int>(std::ceil(r.y + r.h))));
 
-    // PICA200 rotated framebuffer coordinates: fb_x = 240 - screen_y, fb_y = screen_x
+    // PICA200 rotated framebuffer coordinates: fb_x = 240 - screen_y, fb_y = screen_x (x2 in 800px wide mode!)
     int fbLeft = 240 - sy1;
     int fbRight = 240 - sy0;
-    int fbTop = sx0;
-    int fbBot = sx1;
+    int xMul = (onTopScreen_ && wideMode_) ? 2 : 1;
+    int maxFbY = static_cast<int>(curScreenW_) * xMul;
+    int fbTop = std::min(maxFbY, sx0 * xMul);
+    int fbBot = std::min(maxFbY, sx1 * xMul);
     if (fbLeft >= fbRight || fbTop >= fbBot) {
         // Tiny empty scissor safely avoids unsigned underflow in C3D_SetScissor (right-1, bot-1)
         C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 1, 1);
@@ -396,265 +370,303 @@ void Renderer::drawMoonLogo(float cx, float cy, float radius, float glowPhase,
 
 void Renderer::drawIcon(IconType icon, float cx, float cy, float s, uint32_t color) {
     float r = s * 0.5f;
+    // Slightly bolder proportional stroke keeps icons razor-sharp on the 3DS LCD at identical size
+    float st = std::max(1.6f, s * 0.165f);
     switch (icon) {
         case IconType::Home: {
-            // Roof triangle + house body
+            // Crisp overhanging roof + solid house body
 #ifdef __3DS__
-            C2D_DrawTriangle(cx, cy - r, color,
-                             cx - r, cy - r * 0.05f, color,
-                             cx + r, cy - r * 0.05f, color, kZ);
+            C2D_DrawTriangle(cx, cy - r * 0.96f, color,
+                             cx - r * 1.02f, cy - r * 0.02f, color,
+                             cx + r * 1.02f, cy - r * 0.02f, color, kZ);
 #endif
-            drawRoundedRect(cx - r * 0.68f, cy - r * 0.1f, r * 1.36f, r * 1.05f, 2.0f, color);
+            drawRoundedRect(cx - r * 0.72f, cy - r * 0.12f, r * 1.44f, r * 1.04f, 1.8f, color);
             break;
         }
         case IconType::Search: {
-            drawCircleRing(cx - r * 0.15f, cy - r * 0.15f, r * 0.58f, 1.8f, color);
-            drawLine(cx + r * 0.28f, cy + r * 0.28f, cx + r * 0.85f, cy + r * 0.85f, 2.2f, color);
+            drawCircleRing(cx - r * 0.16f, cy - r * 0.16f, r * 0.56f, std::max(2.0f, st * 1.1f), color);
+            drawLine(cx + r * 0.26f, cy + r * 0.26f, cx + r * 0.88f, cy + r * 0.88f, std::max(2.4f, st * 1.25f), color);
             break;
         }
         case IconType::Chat: {
-            drawRoundedRect(cx - r * 0.85f, cy - r * 0.65f, r * 1.7f, r * 1.25f, r * 0.45f, color);
+            drawRoundedRect(cx - r * 0.88f, cy - r * 0.68f, r * 1.76f, r * 1.26f, r * 0.45f, color);
 #ifdef __3DS__
-            C2D_DrawTriangle(cx - r * 0.45f, cy + r * 0.45f, color,
-                             cx - r * 0.75f, cy + r * 0.92f, color,
-                             cx + r * 0.05f, cy + r * 0.55f, color, kZ);
+            C2D_DrawTriangle(cx - r * 0.46f, cy + r * 0.42f, color,
+                             cx - r * 0.82f, cy + r * 0.95f, color,
+                             cx + r * 0.08f, cy + r * 0.52f, color, kZ);
 #endif
             break;
         }
         case IconType::Bell: {
-            drawCircle(cx, cy - r * 0.22f, r * 0.52f, color);
-            drawRect(cx - r * 0.52f, cy - r * 0.22f, r * 1.04f, r * 0.65f, color);
-            drawPill(cx - r * 0.78f, cy + r * 0.34f, r * 1.56f, r * 0.28f, color);
-            drawCircle(cx, cy + r * 0.75f, r * 0.22f, color);
+            drawCircle(cx, cy - r * 0.84f, r * 0.16f, color);
+            drawCircle(cx, cy - r * 0.24f, r * 0.55f, color);
+            drawRect(cx - r * 0.55f, cy - r * 0.24f, r * 1.10f, r * 0.64f, color);
+            drawPill(cx - r * 0.84f, cy + r * 0.30f, r * 1.68f, r * 0.30f, color);
+            drawCircle(cx, cy + r * 0.78f, r * 0.23f, color);
             break;
         }
         case IconType::Profile: {
-            drawCircle(cx, cy - r * 0.38f, r * 0.40f, color);
-            drawRoundedRect(cx - r * 0.72f, cy + r * 0.12f, r * 1.44f, r * 0.76f, r * 0.45f, color);
+            drawCircle(cx, cy - r * 0.40f, r * 0.42f, color);
+            drawRoundedRect(cx - r * 0.76f, cy + r * 0.10f, r * 1.52f, r * 0.80f, r * 0.48f, color);
             break;
         }
         case IconType::Heart:
         case IconType::HeartFilled: {
-            float hr = r * 0.46f;
+            float hr = r * 0.47f;
             if (icon == IconType::HeartFilled) {
                 drawCircle(cx - hr * 0.78f, cy - hr * 0.25f, hr, color);
                 drawCircle(cx + hr * 0.78f, cy - hr * 0.25f, hr, color);
 #ifdef __3DS__
-                C2D_DrawTriangle(cx - hr * 1.55f, cy + hr * 0.05f, color,
-                                 cx + hr * 1.55f, cy + hr * 0.05f, color,
-                                 cx, cy + r * 0.95f, color, kZ);
+                C2D_DrawTriangle(cx - hr * 1.56f, cy + hr * 0.05f, color,
+                                 cx + hr * 1.56f, cy + hr * 0.05f, color,
+                                 cx, cy + r * 0.96f, color, kZ);
 #endif
             } else {
-                drawLine(cx, cy - r * 0.25f, cx - r * 0.45f, cy - r * 0.68f, 1.5f, color);
-                drawLine(cx - r * 0.45f, cy - r * 0.68f, cx - r * 0.85f, cy - r * 0.15f, 1.5f, color);
-                drawLine(cx - r * 0.85f, cy - r * 0.15f, cx, cy + r * 0.82f, 1.6f, color);
-                drawLine(cx, cy - r * 0.25f, cx + r * 0.45f, cy - r * 0.68f, 1.5f, color);
-                drawLine(cx + r * 0.45f, cy - r * 0.68f, cx + r * 0.85f, cy - r * 0.15f, 1.5f, color);
-                drawLine(cx + r * 0.85f, cy - r * 0.15f, cx, cy + r * 0.82f, 1.6f, color);
+                float hst = std::max(1.75f, st);
+                drawLine(cx, cy - r * 0.24f, cx - r * 0.44f, cy - r * 0.68f, hst, color);
+                drawLine(cx - r * 0.44f, cy - r * 0.68f, cx - r * 0.86f, cy - r * 0.14f, hst, color);
+                drawLine(cx - r * 0.86f, cy - r * 0.14f, cx, cy + r * 0.84f, hst, color);
+                drawLine(cx, cy - r * 0.24f, cx + r * 0.44f, cy - r * 0.68f, hst, color);
+                drawLine(cx + r * 0.44f, cy - r * 0.68f, cx + r * 0.86f, cy - r * 0.14f, hst, color);
+                drawLine(cx + r * 0.86f, cy - r * 0.14f, cx, cy + r * 0.84f, hst, color);
             }
             break;
         }
         case IconType::Repost: {
-            drawLine(cx - r * 0.75f, cy - r * 0.35f, cx + r * 0.65f, cy - r * 0.35f, 1.6f, color);
-            drawLine(cx + r * 0.65f, cy - r * 0.35f, cx + r * 0.65f, cy + r * 0.15f, 1.6f, color);
-            drawLine(cx + r * 0.75f, cy + r * 0.35f, cx - r * 0.65f, cy + r * 0.35f, 1.6f, color);
-            drawLine(cx - r * 0.65f, cy + r * 0.35f, cx - r * 0.65f, cy - r * 0.15f, 1.6f, color);
-            // Arrowheads
-            drawLine(cx - r * 0.75f, cy - r * 0.35f, cx - r * 0.35f, cy - r * 0.70f, 1.6f, color);
-            drawLine(cx + r * 0.75f, cy + r * 0.35f, cx + r * 0.35f, cy + r * 0.70f, 1.6f, color);
+            float rst = std::max(1.8f, st);
+            drawLine(cx - r * 0.76f, cy - r * 0.36f, cx + r * 0.66f, cy - r * 0.36f, rst, color);
+            drawLine(cx + r * 0.66f, cy - r * 0.36f, cx + r * 0.66f, cy + r * 0.16f, rst, color);
+            drawLine(cx + r * 0.76f, cy + r * 0.36f, cx - r * 0.66f, cy + r * 0.36f, rst, color);
+            drawLine(cx - r * 0.66f, cy + r * 0.36f, cx - r * 0.66f, cy - r * 0.16f, rst, color);
+            // Crisp dual-wing arrowheads
+            drawLine(cx - r * 0.78f, cy - r * 0.36f, cx - r * 0.36f, cy - r * 0.74f, rst, color);
+            drawLine(cx - r * 0.78f, cy - r * 0.36f, cx - r * 0.36f, cy - r * 0.02f, rst, color);
+            drawLine(cx + r * 0.78f, cy + r * 0.36f, cx + r * 0.36f, cy + r * 0.74f, rst, color);
+            drawLine(cx + r * 0.78f, cy + r * 0.36f, cx + r * 0.36f, cy + r * 0.02f, rst, color);
             break;
         }
         case IconType::Reply: {
-            drawRoundedRectOutline(cx - r * 0.75f, cy - r * 0.60f, r * 1.5f, r * 1.05f, r * 0.38f, 1.5f, color);
-            drawLine(cx - r * 0.35f, cy + r * 0.45f, cx - r * 0.65f, cy + r * 0.85f, 1.5f, color);
+            float rst = std::max(1.75f, st);
+            drawRoundedRectOutline(cx - r * 0.78f, cy - r * 0.62f, r * 1.56f, r * 1.08f, r * 0.38f, rst, color);
+            drawLine(cx - r * 0.34f, cy + r * 0.44f, cx - r * 0.68f, cy + r * 0.88f, rst, color);
+            drawLine(cx - r * 0.68f, cy + r * 0.88f, cx - r * 0.08f, cy + r * 0.46f, rst, color);
             break;
         }
         case IconType::Bookmark:
         case IconType::BookmarkFilled: {
             if (icon == IconType::BookmarkFilled) {
-                drawRoundedRect(cx - r * 0.55f, cy - r * 0.80f, r * 1.1f, r * 1.35f, 2.0f, color);
+                drawRoundedRect(cx - r * 0.58f, cy - r * 0.82f, r * 1.16f, r * 1.36f, 2.0f, color);
 #ifdef __3DS__
-                C2D_DrawTriangle(cx - r * 0.55f, cy + r * 0.40f, color,
-                                 cx - r * 0.55f, cy + r * 0.90f, color,
-                                 cx, cy + r * 0.45f, color, kZ);
-                C2D_DrawTriangle(cx + r * 0.55f, cy + r * 0.40f, color,
-                                 cx + r * 0.55f, cy + r * 0.90f, color,
-                                 cx, cy + r * 0.45f, color, kZ);
+                C2D_DrawTriangle(cx - r * 0.58f, cy + r * 0.38f, color,
+                                 cx - r * 0.58f, cy + r * 0.92f, color,
+                                 cx, cy + r * 0.44f, color, kZ);
+                C2D_DrawTriangle(cx + r * 0.58f, cy + r * 0.38f, color,
+                                 cx + r * 0.58f, cy + r * 0.92f, color,
+                                 cx, cy + r * 0.44f, color, kZ);
 #endif
             } else {
-                drawLine(cx - r * 0.55f, cy - r * 0.75f, cx + r * 0.55f, cy - r * 0.75f, 1.5f, color);
-                drawLine(cx - r * 0.55f, cy - r * 0.75f, cx - r * 0.55f, cy + r * 0.80f, 1.5f, color);
-                drawLine(cx + r * 0.55f, cy - r * 0.75f, cx + r * 0.55f, cy + r * 0.80f, 1.5f, color);
-                drawLine(cx - r * 0.55f, cy + r * 0.80f, cx, cy + r * 0.35f, 1.5f, color);
-                drawLine(cx + r * 0.55f, cy + r * 0.80f, cx, cy + r * 0.35f, 1.5f, color);
+                float bst = std::max(1.75f, st);
+                drawLine(cx - r * 0.56f, cy - r * 0.76f, cx + r * 0.56f, cy - r * 0.76f, bst, color);
+                drawLine(cx - r * 0.56f, cy - r * 0.76f, cx - r * 0.56f, cy + r * 0.82f, bst, color);
+                drawLine(cx + r * 0.56f, cy - r * 0.76f, cx + r * 0.56f, cy + r * 0.82f, bst, color);
+                drawLine(cx - r * 0.56f, cy + r * 0.82f, cx, cy + r * 0.34f, bst, color);
+                drawLine(cx + r * 0.56f, cy + r * 0.82f, cx, cy + r * 0.34f, bst, color);
             }
             break;
         }
         case IconType::Compose: {
-            drawLine(cx - r * 0.65f, cy + r * 0.65f, cx + r * 0.55f, cy - r * 0.55f, 2.4f, color);
-            drawCircle(cx + r * 0.62f, cy - r * 0.62f, r * 0.18f, color);
-            drawLine(cx - r * 0.72f, cy + r * 0.72f, cx - r * 0.25f, cy + r * 0.65f, 1.8f, color);
+            drawLine(cx - r * 0.62f, cy + r * 0.62f, cx + r * 0.56f, cy - r * 0.56f, std::max(2.6f, st * 1.4f), color);
+            drawCircle(cx + r * 0.64f, cy - r * 0.64f, r * 0.21f, color);
+            drawLine(cx - r * 0.76f, cy + r * 0.76f, cx - r * 0.22f, cy + r * 0.66f, std::max(2.0f, st), color);
             break;
         }
         case IconType::Send: {
 #ifdef __3DS__
-            C2D_DrawTriangle(cx - r * 0.75f, cy - r * 0.65f, color,
-                             cx + r * 0.85f, cy, color,
-                             cx - r * 0.75f, cy + r * 0.65f, color, kZ);
+            C2D_DrawTriangle(cx - r * 0.76f, cy - r * 0.68f, color,
+                             cx + r * 0.88f, cy, color,
+                             cx - r * 0.76f, cy + r * 0.68f, color, kZ);
 #endif
             break;
         }
         case IconType::Back: {
-            drawLine(cx + r * 0.65f, cy, cx - r * 0.65f, cy, 2.0f, color);
-            drawLine(cx - r * 0.65f, cy, cx - r * 0.05f, cy - r * 0.60f, 2.0f, color);
-            drawLine(cx - r * 0.65f, cy, cx - r * 0.05f, cy + r * 0.60f, 2.0f, color);
+            float bst = std::max(2.2f, st * 1.2f);
+            drawLine(cx + r * 0.68f, cy, cx - r * 0.68f, cy, bst, color);
+            drawLine(cx - r * 0.68f, cy, cx - r * 0.04f, cy - r * 0.62f, bst, color);
+            drawLine(cx - r * 0.68f, cy, cx - r * 0.04f, cy + r * 0.62f, bst, color);
             break;
         }
         case IconType::More: {
-            drawCircle(cx - r * 0.62f, cy, r * 0.20f, color);
-            drawCircle(cx, cy, r * 0.20f, color);
-            drawCircle(cx + r * 0.62f, cy, r * 0.20f, color);
+            drawCircle(cx - r * 0.64f, cy, r * 0.23f, color);
+            drawCircle(cx, cy, r * 0.23f, color);
+            drawCircle(cx + r * 0.64f, cy, r * 0.23f, color);
             break;
         }
         case IconType::Settings: {
-            drawCircleRing(cx, cy, r * 0.58f, 2.2f, color);
-            drawCircle(cx, cy, r * 0.24f, color);
+            // Unmistakable 8-tooth precision gear icon!
+            float toothW = std::max(2.0f, r * 0.34f);
+            for (int i = 0; i < 8; ++i) {
+                float ang = static_cast<float>(i) * (kPi * 0.25f);
+                drawLine(cx + std::cos(ang) * r * 0.56f, cy + std::sin(ang) * r * 0.56f,
+                         cx + std::cos(ang) * r * 0.96f, cy + std::sin(ang) * r * 0.96f,
+                         toothW, color);
+            }
+            drawCircleRing(cx, cy, r * 0.56f, std::max(2.2f, r * 0.34f), color);
+            drawCircle(cx, cy, r * 0.22f, color);
             break;
         }
         case IconType::Verified: {
-            drawCircle(cx, cy, r * 0.85f, color);
-            drawLine(cx - r * 0.38f, cy + r * 0.05f, cx - r * 0.08f, cy + r * 0.38f, 1.6f, rgbHex(0xFFFFFF));
-            drawLine(cx - r * 0.08f, cy + r * 0.38f, cx + r * 0.45f, cy - r * 0.32f, 1.6f, rgbHex(0xFFFFFF));
+            drawCircle(cx, cy, r * 0.88f, color);
+            drawLine(cx - r * 0.40f, cy + r * 0.04f, cx - r * 0.08f, cy + r * 0.40f, std::max(1.8f, st), rgbHex(0xFFFFFF));
+            drawLine(cx - r * 0.08f, cy + r * 0.40f, cx + r * 0.46f, cy - r * 0.34f, std::max(1.8f, st), rgbHex(0xFFFFFF));
             break;
         }
         case IconType::Image: {
-            drawRoundedRectOutline(cx - r * 0.8f, cy - r * 0.65f, r * 1.6f, r * 1.3f, 2.0f, 1.5f, color);
-            drawCircle(cx - r * 0.32f, cy - r * 0.22f, r * 0.18f, color);
-            drawLine(cx - r * 0.65f, cy + r * 0.50f, cx - r * 0.05f, cy, 1.5f, color);
-            drawLine(cx - r * 0.05f, cy, cx + r * 0.55f, cy + r * 0.50f, 1.5f, color);
+            drawRoundedRectOutline(cx - r * 0.84f, cy - r * 0.68f, r * 1.68f, r * 1.36f, 2.0f, std::max(1.75f, st), color);
+            drawCircle(cx - r * 0.34f, cy - r * 0.24f, r * 0.20f, color);
+            drawLine(cx - r * 0.66f, cy + r * 0.52f, cx - r * 0.04f, cy - r * 0.02f, std::max(1.75f, st), color);
+            drawLine(cx - r * 0.04f, cy - r * 0.02f, cx + r * 0.62f, cy + r * 0.52f, std::max(1.75f, st), color);
             break;
         }
         case IconType::Video: {
-            drawRoundedRectOutline(cx - r * 0.85f, cy - r * 0.60f, r * 1.7f, r * 1.2f, 2.5f, 1.5f, color);
+            drawRoundedRectOutline(cx - r * 0.88f, cy - r * 0.64f, r * 1.76f, r * 1.28f, 2.5f, std::max(1.8f, st), color);
 #ifdef __3DS__
-            C2D_DrawTriangle(cx - r * 0.22f, cy - r * 0.32f, color,
-                             cx + r * 0.38f, cy, color,
-                             cx - r * 0.22f, cy + r * 0.32f, color, kZ);
+            C2D_DrawTriangle(cx - r * 0.24f, cy - r * 0.36f, color,
+                             cx + r * 0.44f, cy, color,
+                             cx - r * 0.24f, cy + r * 0.36f, color, kZ);
 #endif
             break;
         }
+        case IconType::Play: {
+#ifdef __3DS__
+            C2D_DrawTriangle(cx - r * 0.52f, cy - r * 0.72f, color,
+                             cx + r * 0.76f, cy, color,
+                             cx - r * 0.52f, cy + r * 0.72f, color, kZ);
+#endif
+            break;
+        }
+        case IconType::Pause: {
+            drawRoundedRect(cx - r * 0.62f, cy - r * 0.68f, r * 0.44f, r * 1.36f, 1.5f, color);
+            drawRoundedRect(cx + r * 0.18f, cy - r * 0.68f, r * 0.44f, r * 1.36f, 1.5f, color);
+            break;
+        }
         case IconType::Link: {
-            drawCircleRing(cx - r * 0.28f, cy, r * 0.42f, 1.6f, color);
-            drawCircleRing(cx + r * 0.28f, cy, r * 0.42f, 1.6f, color);
+            drawCircleRing(cx - r * 0.30f, cy, r * 0.44f, std::max(1.8f, st), color);
+            drawCircleRing(cx + r * 0.30f, cy, r * 0.44f, std::max(1.8f, st), color);
             break;
         }
         case IconType::Lock: {
-            drawCircleRing(cx, cy - r * 0.28f, r * 0.38f, 1.6f, color);
-            drawRoundedRect(cx - r * 0.58f, cy - r * 0.05f, r * 1.16f, r * 0.85f, 2.0f, color);
+            drawCircleRing(cx, cy - r * 0.28f, r * 0.40f, std::max(1.9f, st), color);
+            drawRoundedRect(cx - r * 0.62f, cy - r * 0.06f, r * 1.24f, r * 0.88f, 2.0f, color);
             break;
         }
         case IconType::Shield: {
-            drawRoundedRect(cx - r * 0.65f, cy - r * 0.75f, r * 1.3f, r * 0.95f, 2.5f, color);
+            drawRoundedRect(cx - r * 0.68f, cy - r * 0.78f, r * 1.36f, r * 0.96f, 2.5f, color);
 #ifdef __3DS__
-            C2D_DrawTriangle(cx - r * 0.65f, cy + r * 0.15f, color,
-                             cx + r * 0.65f, cy + r * 0.15f, color,
-                             cx, cy + r * 0.90f, color, kZ);
+            C2D_DrawTriangle(cx - r * 0.68f, cy + r * 0.14f, color,
+                             cx + r * 0.68f, cy + r * 0.14f, color,
+                             cx, cy + r * 0.94f, color, kZ);
 #endif
             break;
         }
         case IconType::List: {
-            for (float dy : {-0.48f, 0.0f, 0.48f}) {
-                drawCircle(cx - r * 0.62f, cy + dy * r, r * 0.14f, color);
-                drawLine(cx - r * 0.25f, cy + dy * r, cx + r * 0.75f, cy + dy * r, 1.8f, color);
+            for (float dy : {-0.50f, 0.0f, 0.50f}) {
+                drawCircle(cx - r * 0.64f, cy + dy * r, r * 0.17f, color);
+                drawLine(cx - r * 0.24f, cy + dy * r, cx + r * 0.78f, cy + dy * r, std::max(2.0f, st), color);
             }
             break;
         }
         case IconType::StarterPack: {
-            drawRoundedRectOutline(cx - r * 0.72f, cy - r * 0.72f, r * 1.44f, r * 1.44f, 3.0f, 1.6f, color);
-            drawCircle(cx, cy - r * 0.12f, r * 0.28f, color);
-            drawPill(cx - r * 0.40f, cy + r * 0.24f, r * 0.80f, r * 0.26f, color);
+            drawRoundedRectOutline(cx - r * 0.74f, cy - r * 0.74f, r * 1.48f, r * 1.48f, 3.0f, std::max(1.8f, st), color);
+            drawCircle(cx, cy - r * 0.14f, r * 0.30f, color);
+            drawPill(cx - r * 0.42f, cy + r * 0.24f, r * 0.84f, r * 0.28f, color);
             break;
         }
         case IconType::Trending: {
-            drawLine(cx - r * 0.75f, cy + r * 0.45f, cx - r * 0.15f, cy - r * 0.10f, 1.8f, color);
-            drawLine(cx - r * 0.15f, cy - r * 0.10f, cx + r * 0.18f, cy + r * 0.20f, 1.8f, color);
-            drawLine(cx + r * 0.18f, cy + r * 0.20f, cx + r * 0.75f, cy - r * 0.50f, 1.8f, color);
-            drawLine(cx + r * 0.35f, cy - r * 0.50f, cx + r * 0.75f, cy - r * 0.50f, 1.8f, color);
-            drawLine(cx + r * 0.75f, cy - r * 0.10f, cx + r * 0.75f, cy - r * 0.50f, 1.8f, color);
+            float tst = std::max(2.0f, st * 1.1f);
+            drawLine(cx - r * 0.76f, cy + r * 0.46f, cx - r * 0.16f, cy - r * 0.10f, tst, color);
+            drawLine(cx - r * 0.16f, cy - r * 0.10f, cx + r * 0.18f, cy + r * 0.20f, tst, color);
+            drawLine(cx + r * 0.18f, cy + r * 0.20f, cx + r * 0.76f, cy - r * 0.52f, tst, color);
+            drawLine(cx + r * 0.32f, cy - r * 0.52f, cx + r * 0.76f, cy - r * 0.52f, tst, color);
+            drawLine(cx + r * 0.76f, cy - r * 0.08f, cx + r * 0.76f, cy - r * 0.52f, tst, color);
             break;
         }
         case IconType::Plus: {
-            drawLine(cx - r * 0.70f, cy, cx + r * 0.70f, cy, 2.2f, color);
-            drawLine(cx, cy - r * 0.70f, cx, cy + r * 0.70f, 2.2f, color);
+            float pst = std::max(2.4f, st * 1.25f);
+            drawLine(cx - r * 0.72f, cy, cx + r * 0.72f, cy, pst, color);
+            drawLine(cx, cy - r * 0.72f, cx, cy + r * 0.72f, pst, color);
             break;
         }
         case IconType::Check: {
-            drawLine(cx - r * 0.62f, cy + r * 0.05f, cx - r * 0.12f, cy + r * 0.55f, 2.0f, color);
-            drawLine(cx - r * 0.12f, cy + r * 0.55f, cx + r * 0.68f, cy - r * 0.48f, 2.0f, color);
+            float cst = std::max(2.2f, st * 1.2f);
+            drawLine(cx - r * 0.64f, cy + r * 0.04f, cx - r * 0.12f, cy + r * 0.56f, cst, color);
+            drawLine(cx - r * 0.12f, cy + r * 0.56f, cx + r * 0.70f, cy - r * 0.50f, cst, color);
             break;
         }
         case IconType::Close: {
-            drawLine(cx - r * 0.58f, cy - r * 0.58f, cx + r * 0.58f, cy + r * 0.58f, 2.0f, color);
-            drawLine(cx + r * 0.58f, cy - r * 0.58f, cx - r * 0.58f, cy + r * 0.58f, 2.0f, color);
+            float cst = std::max(2.2f, st * 1.2f);
+            drawLine(cx - r * 0.60f, cy - r * 0.60f, cx + r * 0.60f, cy + r * 0.60f, cst, color);
+            drawLine(cx + r * 0.60f, cy - r * 0.60f, cx - r * 0.60f, cy + r * 0.60f, cst, color);
             break;
         }
         case IconType::Pin: {
-            drawCircle(cx, cy - r * 0.35f, r * 0.36f, color);
-            drawLine(cx, cy, cx, cy + r * 0.80f, 1.8f, color);
+            drawCircle(cx, cy - r * 0.36f, r * 0.40f, color);
+            drawLine(cx, cy, cx, cy + r * 0.84f, std::max(2.0f, st), color);
             break;
         }
         case IconType::Trash: {
-            drawLine(cx - r * 0.68f, cy - r * 0.52f, cx + r * 0.68f, cy - r * 0.52f, 1.8f, color);
-            drawRoundedRectOutline(cx - r * 0.50f, cy - r * 0.45f, r * 1.0f, r * 1.25f, 2.0f, 1.5f, color);
+            drawLine(cx - r * 0.72f, cy - r * 0.54f, cx + r * 0.72f, cy - r * 0.54f, std::max(2.0f, st), color);
+            drawRoundedRectOutline(cx - r * 0.52f, cy - r * 0.46f, r * 1.04f, r * 1.28f, 2.0f, std::max(1.75f, st), color);
             break;
         }
         case IconType::Refresh: {
-            drawCircleRing(cx, cy, r * 0.62f, 1.8f, color);
-            drawLine(cx + r * 0.45f, cy - r * 0.62f, cx + r * 0.75f, cy - r * 0.15f, 1.8f, color);
+            drawCircleRing(cx, cy, r * 0.62f, std::max(2.0f, st * 1.1f), color);
+            drawLine(cx + r * 0.36f, cy - r * 0.74f, cx + r * 0.74f, cy - r * 0.24f, std::max(2.0f, st * 1.1f), color);
+            drawLine(cx + r * 0.74f, cy - r * 0.24f, cx + r * 0.26f, cy - r * 0.16f, std::max(2.0f, st * 1.1f), color);
             break;
         }
         case IconType::Download: {
-            drawLine(cx, cy - r * 0.72f, cx, cy + r * 0.35f, 2.0f, color);
-            drawLine(cx - r * 0.45f, cy - r * 0.05f, cx, cy + r * 0.40f, 2.0f, color);
-            drawLine(cx + r * 0.45f, cy - r * 0.05f, cx, cy + r * 0.40f, 2.0f, color);
-            drawLine(cx - r * 0.65f, cy + r * 0.72f, cx + r * 0.65f, cy + r * 0.72f, 2.0f, color);
+            float dst = std::max(2.1f, st * 1.15f);
+            drawLine(cx, cy - r * 0.74f, cx, cy + r * 0.36f, dst, color);
+            drawLine(cx - r * 0.48f, cy - r * 0.04f, cx, cy + r * 0.42f, dst, color);
+            drawLine(cx + r * 0.48f, cy - r * 0.04f, cx, cy + r * 0.42f, dst, color);
+            drawLine(cx - r * 0.68f, cy + r * 0.74f, cx + r * 0.68f, cy + r * 0.74f, dst, color);
             break;
         }
         case IconType::Globe: {
-            drawCircleRing(cx, cy, r * 0.72f, 1.5f, color);
-            drawLine(cx - r * 0.70f, cy, cx + r * 0.70f, cy, 1.2f, color);
-            drawLine(cx, cy - r * 0.70f, cx, cy + r * 0.70f, 1.2f, color);
+            drawCircleRing(cx, cy, r * 0.74f, std::max(1.75f, st), color);
+            drawLine(cx - r * 0.72f, cy, cx + r * 0.72f, cy, 1.5f, color);
+            drawLine(cx, cy - r * 0.72f, cx, cy + r * 0.72f, 1.5f, color);
             break;
         }
         case IconType::Quote: {
-            drawRoundedRect(cx - r * 0.65f, cy - r * 0.45f, r * 0.45f, r * 0.55f, 2.0f, color);
-            drawRoundedRect(cx + r * 0.15f, cy - r * 0.45f, r * 0.45f, r * 0.55f, 2.0f, color);
+            drawRoundedRect(cx - r * 0.68f, cy - r * 0.46f, r * 0.48f, r * 0.60f, 2.0f, color);
+            drawRoundedRect(cx + r * 0.16f, cy - r * 0.46f, r * 0.48f, r * 0.60f, 2.0f, color);
             break;
         }
     }
 }
 
-float Renderer::measureText(const std::string& text, float scale) {
-    if (text.empty()) return 0.0f;
+float Renderer::measureSanitized(const std::string& clean, float scale) {
+    if (clean.empty()) return 0.0f;
 #ifdef __3DS__
-    if (!measureBuf_) return static_cast<float>(text.size()) * 14.0f * scale;
+    if (!measureBuf_) return static_cast<float>(clean.size()) * 14.0f * scale;
     C2D_TextBufClear(measureBuf_);
     C2D_Text t;
-    C2D_TextParse(&t, measureBuf_, text.c_str());
+    C2D_TextParse(&t, measureBuf_, clean.c_str());
     float w = 0.0f, h = 0.0f;
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     return w;
 #else
-    return static_cast<float>(text.size()) * 14.0f * scale;
+    return static_cast<float>(clean.size()) * 14.0f * scale;
 #endif
 }
 
-void Renderer::drawText(const std::string& text, float x, float y, float scale, uint32_t color,
-                        bool emphasized, bool centered, bool rightAlign) {
-    if (text.empty() || ((color >> 24) & 0xFF) == 0) return;
+void Renderer::drawSanitized(const std::string& clean, float x, float y, float scale, uint32_t color,
+                             bool emphasized, bool centered, bool rightAlign) {
+    if (clean.empty() || ((color >> 24) & 0xFF) == 0) return;
 #ifdef __3DS__
     C2D_Text t;
-    C2D_TextParse(&t, textBuf_, text.c_str());
+    C2D_TextParse(&t, textBuf_, clean.c_str());
     C2D_TextOptimize(&t);
     u32 flags = C2D_WithColor;
     if (centered) flags |= C2D_AlignCenter;
@@ -663,37 +675,149 @@ void Renderer::drawText(const std::string& text, float x, float y, float scale, 
     C2D_DrawText(&t, flags, x, y, kZ, scale, scale, color);
     if (emphasized) {
         // Material 3 Expressive emphasized weight without altering layout metrics
-        C2D_DrawText(&t, flags, x + 0.55f, y, kZ, scale, scale, colorScaleAlpha(color, 0.75f));
+        C2D_DrawText(&t, flags, x + 0.55f, y, kZ, scale, scale, colorScaleAlpha(color, 0.78f));
     }
 #endif
+}
+
+float Renderer::measureText(const std::string& text, float scale) {
+    if (text.empty()) return 0.0f;
+    return measureSanitized(sanitizeFor3dsFont(text), scale);
+}
+
+void Renderer::drawText(const std::string& text, float x, float y, float scale, uint32_t color,
+                        bool emphasized, bool centered, bool rightAlign) {
+    if (text.empty() || ((color >> 24) & 0xFF) == 0) return;
+    drawSanitized(sanitizeFor3dsFont(text), x, y, scale, color, emphasized, centered, rightAlign);
 }
 
 void Renderer::drawTextTruncated(const std::string& text, float x, float y, float maxW,
                                  float scale, uint32_t color, bool emphasized) {
     if (text.empty() || maxW <= 4.0f) return;
-    if (measureText(text, scale) <= maxW) {
-        drawText(text, x, y, scale, color, emphasized);
+    std::string clean = sanitizeFor3dsFont(text);
+    if (measureSanitized(clean, scale) <= maxW) {
+        drawSanitized(clean, x, y, scale, color, emphasized, false, false);
         return;
     }
-    std::string ell = "...";
-    float ellW = measureText(ell, scale);
+    const std::string ell = "...";
+    float ellW = measureSanitized(ell, scale);
     // Binary search safe UTF-8 prefix
-    size_t lo = 0, hi = text.size();
+    size_t lo = 0, hi = clean.size();
     while (lo < hi) {
         size_t mid = (lo + hi + 1) / 2;
-        std::string sub = RichText::truncateUtf8(text, mid);
-        if (measureText(sub, scale) + ellW <= maxW) {
+        std::string sub = RichText::truncateUtf8(clean, mid);
+        if (measureSanitized(sub, scale) + ellW <= maxW) {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    std::string finalStr = RichText::truncateUtf8(text, lo) + ell;
-    drawText(finalStr, x, y, scale, color, emphasized);
+    std::string finalStr = RichText::truncateUtf8(clean, lo) + ell;
+    drawSanitized(finalStr, x, y, scale, color, emphasized, false, false);
+}
+
+const std::vector<std::string>& Renderer::getWrappedLines(const std::string& text, float maxW, float scale, int maxLines) {
+    static const std::vector<std::string> kEmpty;
+    if (text.empty()) return kEmpty;
+    if (wrapCache_.empty()) wrapCache_.assign(kWrapCacheSize, WrapCacheEntry{});
+
+    uint64_t h = fnv1a64(text);
+    int mw = static_cast<int>(std::round(maxW));
+    int sc = static_cast<int>(std::round(scale * 1000.0f));
+    size_t len = text.size();
+
+    for (const auto& entry : wrapCache_) {
+        if (entry.valid && entry.keyHash == h && entry.textLen == len &&
+            entry.maxWInt == mw && entry.scaleInt == sc && entry.maxLines == maxLines) {
+            return entry.lines;
+        }
+    }
+
+    // Cache miss -> sanitize once and wrap words into lines
+    std::string clean = sanitizeFor3dsFont(text);
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos <= clean.size()) {
+        size_t nl = clean.find('\n', pos);
+        std::string para = (nl == std::string::npos) ? clean.substr(pos) : clean.substr(pos, nl - pos);
+
+        if (para.empty()) {
+            lines.push_back("");
+        } else {
+            std::string cur;
+            size_t i = 0;
+            while (i < para.size()) {
+                while (i < para.size() && para[i] == ' ' && cur.empty()) ++i;
+                if (i >= para.size()) break;
+
+                size_t sp = para.find(' ', i);
+                std::string word = (sp == std::string::npos) ? para.substr(i) : para.substr(i, sp - i);
+                i = (sp == std::string::npos) ? para.size() : sp + 1;
+
+                std::string candidate = cur.empty() ? word : (cur + " " + word);
+                if (measureSanitized(candidate, scale) <= maxW) {
+                    cur = std::move(candidate);
+                } else {
+                    if (!cur.empty()) {
+                        lines.push_back(std::move(cur));
+                        cur.clear();
+                        if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) break;
+                    }
+                    if (measureSanitized(word, scale) > maxW) {
+                        std::string chunk;
+                        size_t wi = 0;
+                        while (wi < word.size()) {
+                            size_t cpLen = 1;
+                            unsigned char lead = static_cast<unsigned char>(word[wi]);
+                            if ((lead & 0xE0) == 0xC0) cpLen = 2;
+                            else if ((lead & 0xF0) == 0xE0) cpLen = 3;
+                            else if ((lead & 0xF8) == 0xF0) cpLen = 4;
+                            if (wi + cpLen > word.size()) cpLen = word.size() - wi;
+
+                            std::string next = chunk + word.substr(wi, cpLen);
+                            if (!chunk.empty() && measureSanitized(next, scale) > maxW) {
+                                lines.push_back(std::move(chunk));
+                                chunk = word.substr(wi, cpLen);
+                                if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) break;
+                            } else {
+                                chunk = std::move(next);
+                            }
+                            wi += cpLen;
+                        }
+                        cur = std::move(chunk);
+                    } else {
+                        cur = std::move(word);
+                    }
+                }
+                if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) break;
+            }
+            if (!cur.empty() && (maxLines <= 0 || static_cast<int>(lines.size()) < maxLines)) {
+                lines.push_back(std::move(cur));
+            }
+        }
+
+        if (maxLines > 0 && static_cast<int>(lines.size()) >= maxLines) {
+            lines.resize(static_cast<size_t>(maxLines));
+            break;
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+
+    WrapCacheEntry& slot = wrapCache_[wrapCacheCursor_];
+    wrapCacheCursor_ = (wrapCacheCursor_ + 1) % wrapCache_.size();
+    slot.keyHash = h;
+    slot.textLen = len;
+    slot.maxWInt = mw;
+    slot.scaleInt = sc;
+    slot.maxLines = maxLines;
+    slot.lines = std::move(lines);
+    slot.valid = true;
+    return slot.lines;
 }
 
 float Renderer::measureWrappedHeight(const std::string& text, float maxW, float scale, int maxLines) {
-    auto lines = wrapLines(*this, text, maxW, scale, maxLines);
+    const auto& lines = getWrappedLines(text, maxW, scale, maxLines);
     float lineH = 29.0f * scale;
     return static_cast<float>(lines.size()) * lineH;
 }
@@ -702,7 +826,7 @@ float Renderer::drawWrappedText(const std::string& text, float x, float y, float
                                 float scale, uint32_t color, int maxLines,
                                 const std::vector<Facet>* facets,
                                 uint32_t facetColor) {
-    auto lines = wrapLines(*this, text, maxW, scale, maxLines);
+    const auto& lines = getWrappedLines(text, maxW, scale, maxLines);
     float lineH = 29.0f * scale;
     bool highlight = (facets != nullptr && !facets->empty() && facetColor != 0);
 
@@ -710,18 +834,18 @@ float Renderer::drawWrappedText(const std::string& text, float x, float y, float
     for (size_t li = 0; li < lines.size(); ++li) {
         const std::string& line = lines[li];
         if (!highlight) {
-            drawText(line, x, curY, scale, color);
+            drawSanitized(line, x, curY, scale, color, false, false, false);
         } else {
-            // Colorize @mentions, #tags, https:// links inline on this line!
             auto lineFacets = RichText::detectFacets(line);
             if (lineFacets.empty()) {
-                drawText(line, x, curY, scale, color);
+                drawSanitized(line, x, curY, scale, color, false, false, false);
             } else {
                 auto spans = RichText::buildSpans(line, lineFacets);
                 float curX = x;
                 for (const auto& sp : spans) {
-                    drawText(sp.text, curX, curY, scale, sp.isFacet ? facetColor : color, sp.isFacet);
-                    curX += measureText(sp.text, scale);
+                    drawSanitized(sp.text, curX, curY, scale, sp.isFacet ? facetColor : color,
+                                  sp.isFacet, false, false);
+                    curX += measureSanitized(sp.text, scale);
                 }
             }
         }
@@ -732,18 +856,34 @@ float Renderer::drawWrappedText(const std::string& text, float x, float y, float
 
 void Renderer::drawWifiIcon(float x, float y, int strength, uint32_t color, uint32_t dimColor) {
     for (int i = 0; i < 3; ++i) {
-        float bh = 3.0f + i * 2.5f;
+        float bh = 3.2f + i * 2.6f;
         uint32_t c = (i < strength) ? color : dimColor;
-        drawRoundedRect(x + i * 4.0f, y + (8.0f - bh), 2.8f, bh, 1.0f, c);
+        drawRoundedRect(x + i * 4.2f, y + (8.4f - bh), 3.0f, bh, 1.0f, c);
     }
 }
 
-void Renderer::drawBatteryIcon(float x, float y, uint8_t level, bool charging, uint32_t color, uint32_t lowColor) {
-    uint32_t col = (level <= 1 && !charging) ? lowColor : color;
-    drawRoundedRectOutline(x, y, 14.0f, 8.0f, 1.5f, 1.0f, col);
-    drawRect(x + 14.0f, y + 2.0f, 2.0f, 4.0f, col);
-    float fill = std::max(0.15f, std::min(1.0f, static_cast<float>(level) / 5.0f));
-    drawRoundedRect(x + 1.5f, y + 1.5f, 11.0f * fill, 5.0f, 1.0f, charging ? rgbHex(0x4ADE80) : col);
+void Renderer::drawBatteryIcon(float x, float y, int percent, bool charging, uint32_t color, uint32_t lowColor) {
+    int pct = std::max(0, std::min(100, percent));
+    uint32_t frameCol = (pct <= 15 && !charging) ? lowColor : color;
+    uint32_t fillCol = charging ? rgbHex(0x4ADE80)
+                       : (pct <= 15 ? lowColor : (pct <= 25 ? rgbHex(0xFBBF24) : color));
+
+    // Crisp battery shell + positive terminal cap
+    drawRoundedRectOutline(x, y, 16.0f, 9.0f, 1.8f, 1.3f, frameCol);
+    drawRect(x + 16.0f, y + 2.5f, 2.0f, 4.0f, frameCol);
+
+    // Accurate continuous fill bar proportional to real 0..100% battery charge
+    float fillW = std::max(pct > 0 ? 1.5f : 0.0f, 12.6f * (static_cast<float>(pct) / 100.0f));
+    if (fillW > 0.0f) {
+        drawRoundedRect(x + 1.7f, y + 1.7f, fillW, 5.6f, 1.0f, fillCol);
+    }
+
+    // Crisp charging indicator bolt when plugged into AC/USB
+    if (charging) {
+        drawLine(x + 9.0f, y + 1.2f, x + 6.5f, y + 4.8f, 1.4f, rgbHex(0x0A1624));
+        drawLine(x + 6.5f, y + 4.8f, x + 9.5f, y + 4.8f, 1.4f, rgbHex(0x0A1624));
+        drawLine(x + 9.5f, y + 4.8f, x + 7.0f, y + 8.0f, 1.4f, rgbHex(0x0A1624));
+    }
 }
 
 #ifdef __3DS__

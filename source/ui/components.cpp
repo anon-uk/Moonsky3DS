@@ -62,30 +62,56 @@ void M3EComponents::drawStatusBar(Renderer& r, const M3EColorScheme& theme,
 
     // Left: Expressive minimalist Crescent Moon + context title
     r.drawMoonLogo(13.0f, 11.0f, 6.2f, 0.0f, theme.primary, theme.surfaceContainerLow);
-    r.drawTextTruncated(leftTitle, 25.0f, 4.0f, 175.0f, M3ETheme::typography().labelLarge,
+    r.drawTextTruncated(leftTitle, 25.0f, 4.0f, 155.0f, M3ETheme::typography().labelLarge,
                         theme.onSurface, true);
 
-    // Right: Handle pill + clock + Wi-Fi + battery
+    // Right: Handle + N3DS pill + clock + Wi-Fi + exact % battery (throttled IPC every 2s!)
+    static int sBattPct = 100;
+    static bool sCharging = false;
+    static int sWifiBars = 3;
+    static uint64_t sLastHwPollMs = 0;
+
+    uint64_t nowMs = monotonicMs();
+    if (sLastHwPollMs == 0 || nowMs - sLastHwPollMs >= 2000) {
+        sLastHwPollMs = nowMs;
+#ifdef __3DS__
+        u8 mcuPct = 0;
+        if (R_SUCCEEDED(MCUHWC_GetBatteryLevel(&mcuPct)) && mcuPct <= 100) {
+            sBattPct = static_cast<int>(mcuPct);
+        } else {
+            u8 ptmuLvl = 5;
+            if (R_SUCCEEDED(PTMU_GetBatteryLevel(&ptmuLvl))) {
+                static const int kLvlToPct[6] = {5, 15, 35, 60, 85, 100};
+                sBattPct = kLvlToPct[std::min<int>(5, ptmuLvl)];
+            }
+        }
+        u8 chg = 0;
+        if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&chg))) {
+            sCharging = (chg != 0);
+        }
+        u32 wifiStatus = 0;
+        if (R_SUCCEEDED(ACU_GetWifiStatus(&wifiStatus))) {
+            sWifiBars = wifiStatus ? 3 : 0;
+        }
+#endif
+    }
+
     float rx = Renderer::kTopW - 6.0f;
 
-    uint8_t batt = 5;
-    bool charging = false;
-    int wifiBars = 3;
-#ifdef __3DS__
-    PTMU_GetBatteryLevel(&batt);
-    u8 chg = 0;
-    PTMU_GetBatteryChargeState(&chg);
-    charging = (chg != 0);
-    u32 wifiStatus = 0;
-    if (R_SUCCEEDED(ACU_GetWifiStatus(&wifiStatus))) {
-        wifiBars = wifiStatus ? 3 : 0;
-    }
-#endif
+    // Exact battery percentage + crisp battery icon
+    char pctBuf[12];
+    std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", sBattPct);
+    std::string pctStr(pctBuf);
+    float pctW = r.measureText(pctStr, 0.32f);
+    rx -= pctW;
+    uint32_t battTxtCol = sCharging ? rgbHex(0x4ADE80)
+                          : (sBattPct <= 15 ? theme.error : theme.onSurfaceVariant);
+    r.drawText(pctStr, rx, 5.5f, 0.32f, battTxtCol, true);
 
-    rx -= 18.0f;
-    r.drawBatteryIcon(rx, 7.0f, batt, charging, theme.onSurfaceVariant, theme.error);
+    rx -= 21.0f;
+    r.drawBatteryIcon(rx, 6.5f, sBattPct, sCharging, theme.onSurfaceVariant, theme.error);
     rx -= 16.0f;
-    r.drawWifiIcon(rx, 7.0f, wifiBars, theme.primary, theme.outlineVariant);
+    r.drawWifiIcon(rx, 6.5f, sWifiBars, theme.primary, theme.outlineVariant);
 
     std::string clk = formatClockTime();
     float clkW = r.measureText(clk, M3ETheme::typography().labelSmall);
@@ -100,8 +126,8 @@ void M3EComponents::drawStatusBar(Renderer& r, const M3EColorScheme& theme,
 
     if (!rightHandle.empty()) {
         std::string hStr = "@" + rightHandle;
-        float maxW = std::max(40.0f, rx - 210.0f);
-        r.drawTextTruncated(hStr, 204.0f, 5.0f, maxW, M3ETheme::typography().labelSmall,
+        float maxW = std::max(36.0f, rx - 188.0f);
+        r.drawTextTruncated(hStr, 184.0f, 5.0f, maxW, M3ETheme::typography().labelSmall,
                             busy ? theme.primary : theme.onSurfaceVariant);
     }
 }
@@ -321,9 +347,9 @@ void M3EComponents::drawAvatar(Renderer& r, ImageCache& cache, const M3EColorSch
     }
     CachedImage* img = cache.getOrRequest(avatarUrl, 64, true);
 #ifdef __3DS__
-    if (img && img->ready) {
+    if (img && img->ready && !img->frames.empty()) {
         r.drawCircle(cx, cy, size * 0.5f, theme.surfaceContainerHigh);
-        r.drawTexture(img->image, x, y, size, size, img->fadeAlpha);
+        r.drawTexture(img->currentImage(), x, y, size, size, img->fadeAlpha);
         return;
     }
 #else
@@ -437,20 +463,29 @@ float M3EComponents::drawPostCard(Renderer& r, ImageCache& cache, const M3EColor
             px += pw + 4.0f;
         }
         if (post.video.present) {
-            float pw = 52.0f;
+            std::string vLbl = post.video.isGif ? "GIF" : "Video";
+            float pw = post.video.isGif ? 42.0f : 52.0f;
             r.drawPill(px, curY, pw, 15.0f, theme.tertiaryContainer);
             r.drawIcon(IconType::Video, px + 8.0f, curY + 7.5f, 8.0f, theme.onTertiaryContainer);
-            r.drawText("Video", px + 15.0f, curY + 2.5f, 0.31f, theme.onTertiaryContainer, true);
+            r.drawText(vLbl, px + 15.0f, curY + 2.5f, 0.31f, theme.onTertiaryContainer, true);
             px += pw + 4.0f;
         }
         if (post.external.present) {
-            float pw = std::min(textW - (px - tx), 105.0f);
-            if (pw > 36.0f) {
-                r.drawPill(px, curY, pw, 15.0f, theme.secondaryContainer);
-                r.drawIcon(IconType::Link, px + 8.0f, curY + 7.5f, 8.0f, theme.onSecondaryContainer);
-                r.drawTextTruncated(post.external.title.empty() ? post.external.uri : post.external.title,
-                                    px + 15.0f, curY + 2.5f, pw - 20.0f, 0.31f, theme.onSecondaryContainer);
+            if (post.external.isGif) {
+                float pw = 42.0f;
+                r.drawPill(px, curY, pw, 15.0f, theme.tertiaryContainer);
+                r.drawIcon(IconType::Image, px + 8.0f, curY + 7.5f, 8.0f, theme.onTertiaryContainer);
+                r.drawText("GIF", px + 15.0f, curY + 2.5f, 0.31f, theme.onTertiaryContainer, true);
                 px += pw + 4.0f;
+            } else {
+                float pw = std::min(textW - (px - tx), 105.0f);
+                if (pw > 36.0f) {
+                    r.drawPill(px, curY, pw, 15.0f, theme.secondaryContainer);
+                    r.drawIcon(IconType::Link, px + 8.0f, curY + 7.5f, 8.0f, theme.onSecondaryContainer);
+                    r.drawTextTruncated(post.external.title.empty() ? post.external.uri : post.external.title,
+                                        px + 15.0f, curY + 2.5f, pw - 20.0f, 0.31f, theme.onSecondaryContainer);
+                    px += pw + 4.0f;
+                }
             }
         }
         if (post.quote.present) {
@@ -542,7 +577,7 @@ void M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3
                                       &post.facets, theme.linkAccent) + 8.0f;
         }
 
-        // Real GPU-decoded images preview grid!
+        // Real GPU-decoded images & animated GIFs preview grid!
         if (!post.images.empty()) {
             size_t cnt = std::min<size_t>(post.images.size(), 4);
             float availW = w - 24.0f;
@@ -557,14 +592,13 @@ void M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3
 
                 CachedImage* ci = cache.getOrRequest(post.images[i].thumbUrl, 256, false);
 #ifdef __3DS__
-                if (ci && ci->ready) {
-                    // Aspect-fit inside cell
+                if (ci && ci->ready && !ci->frames.empty()) {
                     float srcAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);
                     float dstAspect = cellW / imgH;
                     float dw = cellW, dh = imgH;
                     if (srcAspect > dstAspect) dh = cellW / srcAspect;
                     else dw = imgH * srcAspect;
-                    r.drawTexture(ci->image, ix + (cellW - dw) * 0.5f, iy + (imgH - dh) * 0.5f,
+                    r.drawTexture(ci->currentImage(), ix + (cellW - dw) * 0.5f, iy + (imgH - dh) * 0.5f,
                                   dw, dh, ci->fadeAlpha);
                 } else {
                     r.drawIcon(IconType::Image, ix + cellW * 0.5f, iy + imgH * 0.5f, 18.0f, theme.primary);
@@ -580,39 +614,74 @@ void M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3
             curY += ((cnt > 2) ? (imgH * 2.0f + gap) : imgH) + 8.0f;
         }
 
-        // Video thumbnail card
+        // Video / Bluesky GIF-Video thumbnail card (playable via New 3DS hardware H.264 MVD!)
         if (post.video.present) {
             float vw = w - 24.0f;
-            float vh = 90.0f;
+            float vh = 96.0f;
             r.drawRoundedRect(x + 12.0f, curY, vw, vh, M3ETheme::shapes().medium, theme.surfaceContainerHighest);
             CachedImage* vi = cache.getOrRequest(post.video.thumbnailUrl, 256, false);
 #ifdef __3DS__
-            if (vi && vi->ready) {
-                r.drawTexture(vi->image, x + 12.0f, curY, vw, vh, vi->fadeAlpha);
+            if (vi && vi->ready && !vi->frames.empty()) {
+                float srcAspect = static_cast<float>(vi->origW) / std::max(1, vi->origH);
+                float dstAspect = vw / vh;
+                float dw = vw, dh = vh;
+                if (srcAspect > dstAspect) dh = vw / srcAspect;
+                else dw = vh * srcAspect;
+                r.drawTexture(vi->currentImage(), x + 12.0f + (vw - dw) * 0.5f, curY + (vh - dh) * 0.5f,
+                              dw, dh, vi->fadeAlpha);
             }
 #else
             (void)vi;
 #endif
-            r.drawCircle(x + 12.0f + vw * 0.5f, curY + vh * 0.5f, 18.0f, rgba32(0, 24, 60, 195));
-            r.drawIcon(IconType::Video, x + 12.0f + vw * 0.5f, curY + vh * 0.5f, 16.0f, rgbHex(0xFFFFFF));
-            r.drawPill(x + 18.0f, curY + vh - 17.0f, 92.0f, 13.0f, rgba32(0, 14, 34, 200));
-            r.drawText("HLS Video Clip", x + 64.0f, curY + vh - 16.0f, 0.29f, rgbHex(0xFFFFFF), true, true);
+            r.drawCircle(x + 12.0f + vw * 0.5f, curY + vh * 0.5f, 17.0f, rgba32(0, 24, 60, 210));
+            r.drawIcon(IconType::Play, x + 13.0f + vw * 0.5f, curY + vh * 0.5f, 14.0f, rgbHex(0xFFFFFF));
+            std::string badge = post.video.isGif ? "GIF Video · X to Play" : "HLS Video · X to Play";
+            float bw = r.measureText(badge, 0.30f) + 14.0f;
+            r.drawPill(x + 18.0f, curY + vh - 17.0f, bw, 13.0f, rgba32(0, 14, 34, 215));
+            r.drawText(badge, x + 18.0f + bw * 0.5f, curY + vh - 16.0f, 0.30f, rgbHex(0xFFFFFF), true, true);
             curY += vh + 8.0f;
         }
 
-        // External link card
+        // External link card OR live animated Tenor/Giphy GIF embed!
         if (post.external.present) {
             float ew = w - 24.0f;
-            r.drawRoundedRect(x + 12.0f, curY, ew, 44.0f, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
-            r.drawRoundedRectOutline(x + 12.0f, curY, ew, 44.0f, M3ETheme::shapes().medium, 1.0f, theme.outlineVariant);
-            r.drawIcon(IconType::Link, x + 26.0f, curY + 22.0f, 14.0f, theme.primary);
-            r.drawTextTruncated(post.external.title.empty() ? post.external.uri : post.external.title,
-                                x + 40.0f, curY + 6.0f, ew - 48.0f, M3ETheme::typography().titleMedium,
-                                theme.onSurface, true);
-            r.drawTextTruncated(post.external.description.empty() ? post.external.uri : post.external.description,
-                                x + 40.0f, curY + 21.0f, ew - 48.0f, M3ETheme::typography().labelSmall,
-                                theme.onSurfaceVariant);
-            curY += 50.0f;
+            if (post.external.isGif) {
+                float gh = 96.0f;
+                r.drawRoundedRect(x + 12.0f, curY, ew, gh, M3ETheme::shapes().medium, theme.surfaceContainerHighest);
+                CachedImage* gi = cache.getOrRequest(post.external.uri, 192, false);
+                if (!gi && !post.external.thumbUrl.empty()) {
+                    gi = cache.getOrRequest(post.external.thumbUrl, 256, false);
+                }
+#ifdef __3DS__
+                if (gi && gi->ready && !gi->frames.empty()) {
+                    float srcAspect = static_cast<float>(gi->origW) / std::max(1, gi->origH);
+                    float dstAspect = ew / gh;
+                    float dw = ew, dh = gh;
+                    if (srcAspect > dstAspect) dh = ew / srcAspect;
+                    else dw = gh * srcAspect;
+                    r.drawTexture(gi->currentImage(), x + 12.0f + (ew - dw) * 0.5f, curY + (gh - dh) * 0.5f,
+                                  dw, dh, gi->fadeAlpha);
+                } else {
+                    r.drawIcon(IconType::Image, x + 12.0f + ew * 0.5f, curY + gh * 0.5f, 18.0f, theme.primary);
+                }
+#else
+                (void)gi;
+#endif
+                r.drawPill(x + 18.0f, curY + gh - 16.0f, 34.0f, 13.0f, rgba32(0, 14, 34, 215));
+                r.drawText("GIF", x + 35.0f, curY + gh - 15.0f, 0.30f, rgbHex(0xFFFFFF), true, true);
+                curY += gh + 8.0f;
+            } else {
+                r.drawRoundedRect(x + 12.0f, curY, ew, 44.0f, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
+                r.drawRoundedRectOutline(x + 12.0f, curY, ew, 44.0f, M3ETheme::shapes().medium, 1.0f, theme.outlineVariant);
+                r.drawIcon(IconType::Link, x + 26.0f, curY + 22.0f, 14.0f, theme.primary);
+                r.drawTextTruncated(post.external.title.empty() ? post.external.uri : post.external.title,
+                                    x + 40.0f, curY + 6.0f, ew - 48.0f, M3ETheme::typography().titleMedium,
+                                    theme.onSurface, true);
+                r.drawTextTruncated(post.external.description.empty() ? post.external.uri : post.external.description,
+                                    x + 40.0f, curY + 21.0f, ew - 48.0f, M3ETheme::typography().labelSmall,
+                                    theme.onSurfaceVariant);
+                curY += 50.0f;
+            }
         }
 
         // Quoted post card

@@ -18,6 +18,7 @@ int main(int argc, char** argv) {
 
     romfsInit();
     ptmuInit();
+    bool mcuOk = R_SUCCEEDED(mcuHwcInit());
     acInit();
 
     constexpr u32 kSocBufSize = 0x100000; // 1MB aligned socket buffer for libcurl + mbedTLS
@@ -42,6 +43,7 @@ int main(int argc, char** argv) {
     if (socOk) socExit();
     if (socBuffer) free(socBuffer);
     acExit();
+    if (mcuOk) mcuHwcExit();
     ptmuExit();
     romfsExit();
 

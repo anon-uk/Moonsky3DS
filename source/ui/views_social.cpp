@@ -7,6 +7,19 @@
 
 namespace moonsky {
 
+namespace {
+
+int findSelectedRowForScroll(const std::vector<float>& itemY, const std::vector<float>& itemH, float scrollOff) {
+    if (itemY.empty()) return 0;
+    float focusY = scrollOff + 24.0f;
+    for (size_t i = 0; i < itemY.size(); ++i) {
+        if (focusY <= itemY[i] + itemH[i] + 4.0f) return static_cast<int>(i);
+    }
+    return static_cast<int>(itemY.size()) - 1;
+}
+
+} // namespace
+
 // =========================================================================
 // EXPLORE & SEARCH (Trends, Search Posts, Search People, Feeds Directory, Suggested)
 // =========================================================================
@@ -43,7 +56,6 @@ void MoonskyApp::updateExplore(float dt, const InputState& in) {
             if (r.contains(in.tapX, in.tapY)) {
                 touchRipple_.trigger(in.tapX, in.tapY, 24.0f);
                 if (exploreSubTab_ == 1 && i == 1) {
-                    // Toggle Top / Latest sort on second tap
                     searchSort_ = (searchSort_ == "top") ? "latest" : "top";
                     if (!searchQuery_.empty()) performSearch(false);
                 } else {
@@ -60,36 +72,72 @@ void MoonskyApp::updateExplore(float dt, const InputState& in) {
     constexpr float listTop = 64.0f;
     constexpr float listBot = Renderer::kBotH - 40.0f;
 
-    size_t count = 0;
-    if (exploreSubTab_ == 0) count = trends_.size();
-    else if (exploreSubTab_ == 1) count = searchPosts_.size();
-    else if (exploreSubTab_ == 2) count = searchActors_.size();
-    else if (exploreSubTab_ == 3) count = suggestedFeeds_.size();
-    else count = suggestedActors_.size();
+    std::vector<float> itemY, itemH;
+    float totalH = 4.0f;
+    if (exploreSubTab_ == 1) {
+        for (const auto& p : searchPosts_) {
+            float h = M3EComponents::measurePostCardHeight(renderer_, p, Renderer::kBotW - 16.0f, true);
+            itemY.push_back(totalH);
+            itemH.push_back(h);
+            totalH += h + 6.0f;
+        }
+    } else {
+        size_t count = 0;
+        if (exploreSubTab_ == 0) count = trends_.size();
+        else if (exploreSubTab_ == 2) count = searchActors_.size();
+        else if (exploreSubTab_ == 3) count = suggestedFeeds_.size();
+        else count = suggestedActors_.size();
+        for (size_t i = 0; i < count; ++i) {
+            itemY.push_back(totalH);
+            itemH.push_back(42.0f);
+            totalH += 48.0f;
+        }
+    }
+    size_t count = itemY.size();
+    exploreScroll_.setBounds(totalH + 8.0f, listBot - listTop);
 
-    float rowH = (exploreSubTab_ == 1) ? 84.0f : 48.0f;
-    exploreScroll_.setBounds(count * rowH + 16.0f, listBot - listTop);
+    // Left Stick smooth scrolling!
+    if (std::fabs(in.cpadY) > 0.01f) {
+        exploreScroll_.scrollBy(-in.cpadY * 280.0f * dt);
+        if (count > 0) {
+            exploreSelectedIdx_ = findSelectedRowForScroll(itemY, itemH, exploreScroll_.offset());
+            topShowcaseScroll_ = 0.0f;
+        }
+    }
+    if (exploreSubTab_ == 1 && std::fabs(in.cpadX) > 0.01f) {
+        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ + in.cpadX * 190.0f * dt));
+    }
+
     if (in.touchDown && in.touchY >= listTop && in.touchY < listBot) exploreScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && exploreScroll_.isDragging()) exploreScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && exploreScroll_.isDragging()) exploreScroll_.endDrag();
     exploreScroll_.update(dt);
 
     if (count > 0) {
+        exploreSelectedIdx_ = std::max(0, std::min(exploreSelectedIdx_, static_cast<int>(count) - 1));
         if (in.navDown && exploreSelectedIdx_ + 1 < static_cast<int>(count)) {
             exploreSelectedIdx_++;
-            exploreScroll_.ensureVisible(exploreSelectedIdx_ * rowH, (exploreSelectedIdx_ + 1) * rowH);
+            topShowcaseScroll_ = 0.0f;
+            exploreScroll_.ensureVisible(itemY[exploreSelectedIdx_], itemY[exploreSelectedIdx_] + itemH[exploreSelectedIdx_]);
         } else if (in.navUp && exploreSelectedIdx_ > 0) {
             exploreSelectedIdx_--;
-            exploreScroll_.ensureVisible(exploreSelectedIdx_ * rowH, (exploreSelectedIdx_ + 1) * rowH);
+            topShowcaseScroll_ = 0.0f;
+            exploreScroll_.ensureVisible(itemY[exploreSelectedIdx_], itemY[exploreSelectedIdx_] + itemH[exploreSelectedIdx_]);
         }
 
         int activateIdx = -1;
         if (in.pressedA()) activateIdx = exploreSelectedIdx_;
         if (in.tapped && in.tapY >= listTop && in.tapY < listBot) {
-            int idx = static_cast<int>((in.tapY - listTop + exploreScroll_.offset()) / rowH);
-            if (idx >= 0 && idx < static_cast<int>(count)) {
-                if (exploreSelectedIdx_ == idx) activateIdx = idx;
-                else exploreSelectedIdx_ = idx;
+            float cy = in.tapY - listTop + exploreScroll_.offset();
+            for (size_t i = 0; i < count; ++i) {
+                if (cy >= itemY[i] && cy <= itemY[i] + itemH[i]) {
+                    if (exploreSelectedIdx_ == static_cast<int>(i)) activateIdx = static_cast<int>(i);
+                    else {
+                        exploreSelectedIdx_ = static_cast<int>(i);
+                        topShowcaseScroll_ = 0.0f;
+                    }
+                    break;
+                }
             }
         }
 
@@ -104,7 +152,6 @@ void MoonskyApp::updateExplore(float dt, const InputState& in) {
                 pushScreen(AppScreen::UserProfile);
                 fetchProfile(searchActors_[activateIdx].did, false);
             } else if (exploreSubTab_ == 3) {
-                // Pin/Unpin custom feed to Home bar!
                 const auto& fg = suggestedFeeds_[activateIdx];
                 bool exists = false;
                 for (auto& sf : userPrefs_.savedFeeds) {
@@ -132,7 +179,6 @@ void MoonskyApp::updateExplore(float dt, const InputState& in) {
             }
         }
 
-        // Y quick-follow on People/Suggested or Like on Search Posts
         if (in.pressedY()) {
             if (exploreSubTab_ == 1) toggleLike(searchPosts_[exploreSelectedIdx_]);
             else if (exploreSubTab_ == 2) toggleFollow(searchActors_[exploreSelectedIdx_]);
@@ -145,15 +191,15 @@ void MoonskyApp::renderExploreTop() {
     M3EComponents::drawStatusBar(renderer_, theme_, "Explore & Search", uiSession_.handle, isNew3ds_, loading_);
 
     if (exploreSubTab_ == 1 && !searchPosts_.empty()) {
-        int idx = std::min<int>(exploreSelectedIdx_, searchPosts_.size() - 1);
-        M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, searchPosts_[idx], 0.0f,
+        int idx = std::max(0, std::min<int>(exploreSelectedIdx_, static_cast<int>(searchPosts_.size()) - 1));
+        M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, searchPosts_[idx], topShowcaseScroll_,
                                            likePop_.value(), repostPop_.value(), moderationWarningFor(searchPosts_[idx]));
         return;
     }
 
     if ((exploreSubTab_ == 2 && !searchActors_.empty()) || (exploreSubTab_ == 4 && !suggestedActors_.empty())) {
         const auto& vec = (exploreSubTab_ == 2) ? searchActors_ : suggestedActors_;
-        const auto& a = vec[std::min<int>(exploreSelectedIdx_, vec.size() - 1)];
+        const auto& a = vec[std::max(0, std::min<int>(exploreSelectedIdx_, static_cast<int>(vec.size()) - 1))];
         renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 180.0f, 22.0f, theme_.surfaceContainerLow);
         M3EComponents::drawAvatar(renderer_, imageCache_, theme_, a.avatar, a.bestName(), 30.0f, 48.0f, 46.0f, true);
         renderer_.drawTextTruncated(a.bestName(), 88.0f, 52.0f, 270.0f, M3ETheme::typography().headline, theme_.onSurface, true);
@@ -166,7 +212,7 @@ void MoonskyApp::renderExploreTop() {
     }
 
     if (exploreSubTab_ == 3 && !suggestedFeeds_.empty()) {
-        const auto& fg = suggestedFeeds_[std::min<int>(exploreSelectedIdx_, suggestedFeeds_.size() - 1)];
+        const auto& fg = suggestedFeeds_[std::max(0, std::min<int>(exploreSelectedIdx_, static_cast<int>(suggestedFeeds_.size()) - 1))];
         renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 180.0f, 22.0f, theme_.surfaceContainerLow);
         M3EComponents::drawAvatar(renderer_, imageCache_, theme_, fg.avatar, fg.displayName, 30.0f, 48.0f, 44.0f, true);
         renderer_.drawTextTruncated(fg.displayName, 86.0f, 50.0f, 280.0f, M3ETheme::typography().headline, theme_.onSurface, true);
@@ -186,7 +232,7 @@ void MoonskyApp::renderExploreTop() {
                        60.0f, 74.0f, M3ETheme::typography().labelLarge, rgbHex(0xE0F2FF));
 
     if (!trends_.empty()) {
-        const auto& t = trends_[std::min<int>(exploreSelectedIdx_, trends_.size() - 1)];
+        const auto& t = trends_[std::max(0, std::min<int>(exploreSelectedIdx_, static_cast<int>(trends_.size()) - 1))];
         renderer_.drawRoundedRect(12.0f, 126.0f, Renderer::kTopW - 24.0f, 90.0f, 18.0f, theme_.surfaceContainerLow);
         renderer_.drawText("TRENDING NOW", 26.0f, 136.0f, 0.34f, theme_.primary, true);
         renderer_.drawTextTruncated(t.displayName, 26.0f, 152.0f, 340.0f, M3ETheme::typography().headline, theme_.onSurface, true);
@@ -293,8 +339,12 @@ void MoonskyApp::updateChatList(float dt, const InputState& in) {
         chatSubTab_ = 1 - chatSubTab_;
         fetchConvos();
     }
-    // Top right '+' button starts new DM by handle!
-    if ((in.tapped && in.tapY < 34.0f && in.tapX > Renderer::kBotW - 38.0f) || in.pressedX()) {
+
+    constexpr float listTop = 32.0f;
+    constexpr float listBot = Renderer::kBotH - 40.0f;
+
+    // Compact top strip (no redundant "Messages" title!): Inbox, Requests, Refresh + '+' New DM button
+    if ((in.tapped && in.tapY < listTop && in.tapX > Renderer::kBotW - 34.0f) || in.pressedX()) {
         std::string handle;
         if (InputManager::promptText("Enter @handle to message", handle, 80) && !handle.empty()) {
             if (!handle.empty() && handle[0] == '@') handle.erase(0, 1);
@@ -312,24 +362,35 @@ void MoonskyApp::updateChatList(float dt, const InputState& in) {
         return;
     }
 
-    if (in.tapped && in.tapY >= 36.0f && in.tapY < 62.0f) {
-        if (in.tapX < 110.0f) { chatSubTab_ = 0; fetchConvos(); }
-        else if (in.tapX < 220.0f) { chatSubTab_ = 1; fetchConvos(); }
+    if (in.tapped && in.tapY < listTop) {
+        if (in.tapX < 92.0f) { chatSubTab_ = 0; fetchConvos(); }
+        else if (in.tapX < 186.0f) { chatSubTab_ = 1; fetchConvos(); }
         else fetchConvos();
         return;
     }
 
-    constexpr float listTop = 64.0f;
-    constexpr float listBot = Renderer::kBotH - 40.0f;
     chatListScroll_.setBounds(convos_.size() * 54.0f + 12.0f, listBot - listTop);
+    if (std::fabs(in.cpadY) > 0.01f) {
+        chatListScroll_.scrollBy(-in.cpadY * 260.0f * dt);
+        if (!convos_.empty()) {
+            int idx = static_cast<int>((chatListScroll_.offset() + 20.0f) / 54.0f);
+            chatSelectedIdx_ = std::max(0, std::min(idx, static_cast<int>(convos_.size()) - 1));
+        }
+    }
     if (in.touchDown && in.touchY >= listTop && in.touchY < listBot) chatListScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && chatListScroll_.isDragging()) chatListScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && chatListScroll_.isDragging()) chatListScroll_.endDrag();
     chatListScroll_.update(dt);
 
     if (!convos_.empty()) {
-        if (in.navDown && chatSelectedIdx_ + 1 < static_cast<int>(convos_.size())) chatSelectedIdx_++;
-        else if (in.navUp && chatSelectedIdx_ > 0) chatSelectedIdx_--;
+        chatSelectedIdx_ = std::max(0, std::min(chatSelectedIdx_, static_cast<int>(convos_.size()) - 1));
+        if (in.navDown && chatSelectedIdx_ + 1 < static_cast<int>(convos_.size())) {
+            chatSelectedIdx_++;
+            chatListScroll_.ensureVisible(chatSelectedIdx_ * 54.0f, (chatSelectedIdx_ + 1) * 54.0f);
+        } else if (in.navUp && chatSelectedIdx_ > 0) {
+            chatSelectedIdx_--;
+            chatListScroll_.ensureVisible(chatSelectedIdx_ * 54.0f, (chatSelectedIdx_ + 1) * 54.0f);
+        }
         auto openSel = [&]() {
             activeConvo_ = convos_[chatSelectedIdx_];
             activeMessages_.clear();
@@ -360,7 +421,7 @@ void MoonskyApp::renderChatListTop() {
         return;
     }
 
-    const auto& c = convos_[std::min<int>(chatSelectedIdx_, convos_.size() - 1)];
+    const auto& c = convos_[std::max(0, std::min<int>(chatSelectedIdx_, static_cast<int>(convos_.size()) - 1))];
     const auto* other = c.otherMember(uiSession_.did);
     renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 184.0f, 22.0f, theme_.surfaceContainerLow);
     if (other) {
@@ -376,12 +437,22 @@ void MoonskyApp::renderChatListTop() {
 }
 
 void MoonskyApp::renderChatListBottom() {
-    M3EComponents::drawTopAppBar(renderer_, theme_, "Messages", false, IconType::Plus, true, loading_, elapsedSec_);
-    M3EComponents::drawChip(renderer_, theme_, Rect{8.0f, 38.0f, 98.0f, 22.0f}, "Inbox", chatSubTab_ == 0);
-    M3EComponents::drawChip(renderer_, theme_, Rect{112.0f, 38.0f, 98.0f, 22.0f}, "Requests", chatSubTab_ == 1);
-    M3EComponents::drawChip(renderer_, theme_, Rect{216.0f, 38.0f, 96.0f, 22.0f}, "Refresh", false);
+    // Compact top control bar (no redundant "Messages" header!)
+    renderer_.drawRect(0, 0.0f, Renderer::kBotW, 31.0f, theme_.surfaceContainerLow);
+    M3EComponents::drawChip(renderer_, theme_, Rect{6.0f, 4.5f, 84.0f, 22.0f}, "Inbox", chatSubTab_ == 0);
+    M3EComponents::drawChip(renderer_, theme_, Rect{95.0f, 4.5f, 90.0f, 22.0f}, "Requests", chatSubTab_ == 1);
+    M3EComponents::drawChip(renderer_, theme_, Rect{190.0f, 4.5f, 86.0f, 22.0f}, "Refresh", false);
+    renderer_.drawCircle(Renderer::kBotW - 17.0f, 15.5f, 11.5f, theme_.primaryContainer);
+    renderer_.drawIcon(IconType::Plus, Renderer::kBotW - 17.0f, 15.5f, 11.0f, theme_.onPrimaryContainer);
+    if (loading_) {
+        float prog = 0.35f + 0.35f * (0.5f + 0.5f * std::sin(elapsedSec_ * 2.2f));
+        renderer_.drawWavyProgress(0.0f, 30.5f, Renderer::kBotW, prog, elapsedSec_ * 4.5f,
+                                   theme_.surfaceContainerHighest, theme_.primary);
+    } else {
+        renderer_.drawRect(0, 31.0f, Renderer::kBotW, 1.0f, theme_.outlineVariant);
+    }
 
-    constexpr float listTop = 64.0f;
+    constexpr float listTop = 32.0f;
     constexpr float listBot = Renderer::kBotH - 40.0f;
     renderer_.pushClip(0, listTop, Renderer::kBotW, listBot - listTop);
     float y = listTop + 4.0f - chatListScroll_.offset();
@@ -417,8 +488,24 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
         return;
     }
     if (!activeMessages_.empty()) {
+        msgSelectedIdx_ = std::max(0, std::min(msgSelectedIdx_, static_cast<int>(activeMessages_.size()) - 1));
         if (in.navUp && msgSelectedIdx_ > 0) msgSelectedIdx_--;
         else if (in.navDown && msgSelectedIdx_ + 1 < static_cast<int>(activeMessages_.size())) msgSelectedIdx_++;
+
+        // Left Stick smooth scrolling through message history
+        static float sStickAccum = 0.0f;
+        if (std::fabs(in.cpadY) > 0.2f) {
+            sStickAccum += in.cpadY * dt * 8.0f;
+            if (sStickAccum >= 1.0f) {
+                if (msgSelectedIdx_ > 0) msgSelectedIdx_--;
+                sStickAccum = 0.0f;
+            } else if (sStickAccum <= -1.0f) {
+                if (msgSelectedIdx_ + 1 < static_cast<int>(activeMessages_.size())) msgSelectedIdx_++;
+                sStickAccum = 0.0f;
+            }
+        } else {
+            sStickAccum = 0.0f;
+        }
     }
 
     // Compose & Send message (A or tap main Compose button)
@@ -432,14 +519,12 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
 
     // Quick Emoji Reaction buttons on selected message (y: 98..126)
     if (in.tapped && in.tapY >= 98.0f && in.tapY < 130.0f && !activeMessages_.empty()) {
-        static const char* kEmojis[5] = {"<3", "+1", "Haha", "Fire", "Eyes"};
         static const char* kUtf8[5] = {"\xE2\x9D\xA4\xEF\xB8\x8F", "\xF0\x9F\x91\x8D", "\xF0\x9F\x98\x82", "\xF0\x9F\x94\xA5", "\xF0\x9F\x91\x80"};
         int idx = static_cast<int>((in.tapX - 8.0f) / 61.0f);
         if (idx >= 0 && idx < 5) {
             std::string cid = activeConvo_.id;
             std::string mid = activeMessages_[msgSelectedIdx_].id;
             std::string em = kUtf8[idx];
-            (void)kEmojis;
             worker_.enqueue([this, cid, mid, em]() {
                 std::string err;
                 bool ok = client_.addReaction(cid, mid, em, err);
@@ -461,7 +546,6 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
         std::string cid = activeConvo_.id;
         if (in.tapY < 176.0f) {
             if (in.tapX < 160.0f) {
-                // Accept request or Mute/Unmute
                 bool isReq = (activeConvo_.status == "request");
                 bool muted = activeConvo_.muted;
                 worker_.enqueue([this, cid, isReq, muted]() {
@@ -479,7 +563,6 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
                     });
                 });
             } else if (!activeMessages_.empty()) {
-                // Delete selected message for self
                 std::string mid = activeMessages_[msgSelectedIdx_].id;
                 worker_.enqueue([this, cid, mid]() {
                     std::string err;
@@ -494,14 +577,12 @@ void MoonskyApp::updateChatRoom(float dt, const InputState& in) {
             }
         } else if (in.tapY < 212.0f) {
             if (in.tapX < 160.0f) {
-                // View other user's profile
                 const auto* other = activeConvo_.otherMember(uiSession_.did);
                 if (other) {
                     pushScreen(AppScreen::UserProfile);
                     fetchProfile(other->did, false);
                 }
             } else {
-                // Leave conversation
                 worker_.enqueue([this, cid]() {
                     std::string err;
                     bool ok = client_.leaveConvo(cid, err);
@@ -533,9 +614,8 @@ void MoonskyApp::renderChatRoomTop() {
         return;
     }
 
-    // Draw last several messages around msgSelectedIdx_ bottom-aligned on Top Screen!
-    int endIdx = std::min<int>(static_cast<int>(activeMessages_.size()) - 1,
-                               std::max(msgSelectedIdx_ + 1, static_cast<int>(activeMessages_.size()) - 1));
+    // Properly follow msgSelectedIdx_ so scrolling up reveals older messages!
+    int endIdx = std::max(0, std::min<int>(static_cast<int>(activeMessages_.size()) - 1, msgSelectedIdx_ + 1));
     float curY = Renderer::kTopH - 12.0f;
 
     for (int i = endIdx; i >= 0 && curY > 20.0f; --i) {
@@ -575,7 +655,7 @@ void MoonskyApp::renderChatRoomBottom() {
     M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 46.0f, Renderer::kBotW - 20.0f, 36.0f},
                               "Send Message (A / Tap)", ButtonStyle::Filled, true, true, IconType::Send);
 
-    renderer_.drawText("React to selected message (D-Pad Up/Down):", 12.0f, 86.0f, 0.33f, theme_.onSurfaceVariant);
+    renderer_.drawText("React to selected message (Stick / D-Pad):", 12.0f, 86.0f, 0.33f, theme_.onSurfaceVariant);
     static const char* kLabels[5] = {"Love", "Like", "Haha", "Fire", "Eyes"};
     for (int i = 0; i < 5; ++i) {
         M3EComponents::drawButton(renderer_, theme_, Rect{8.0f + i * 61.5f, 100.0f, 57.0f, 26.0f},
@@ -601,28 +681,38 @@ void MoonskyApp::updateNotifications(float dt, const InputState& in) {
     if (in.pressedL()) { notifSubTab_ = (notifSubTab_ + 3) % 4; fetchNotifications(false); }
     else if (in.pressedR()) { notifSubTab_ = (notifSubTab_ + 1) % 4; fetchNotifications(false); }
 
-    // Top right check icon marks all notifications read!
-    if ((in.tapped && in.tapY < 34.0f && in.tapX > Renderer::kBotW - 38.0f) || in.pressedY()) {
+    constexpr float listTop = 32.0f;
+    constexpr float listBot = Renderer::kBotH - 40.0f;
+
+    // Top-right check icon marks all notifications read!
+    if ((in.tapped && in.tapY < listTop && in.tapX > Renderer::kBotW - 34.0f) || in.pressedY()) {
         markNotificationsRead();
         return;
     }
 
-    if (in.tapped && in.tapY >= 36.0f && in.tapY < 62.0f) {
-        static const float kW[4] = {54.0f, 84.0f, 72.0f, 86.0f};
+    // Compact filter chips at y: 0..31 (no redundant "Notifications" title!)
+    if (in.tapped && in.tapY < listTop) {
+        static const float kW[4] = {46.0f, 76.0f, 66.0f, 76.0f};
         float cx = 6.0f;
         for (int i = 0; i < 4; ++i) {
-            if (Rect{cx, 38.0f, kW[i], 22.0f}.contains(in.tapX, in.tapY)) {
+            if (Rect{cx, 4.0f, kW[i], 22.0f}.contains(in.tapX, in.tapY)) {
                 notifSubTab_ = i;
                 fetchNotifications(false);
                 return;
             }
             cx += kW[i] + 4.0f;
         }
+        return;
     }
 
-    constexpr float listTop = 64.0f;
-    constexpr float listBot = Renderer::kBotH - 40.0f;
     notifScroll_.setBounds(notifications_.size() * 52.0f + 16.0f, listBot - listTop);
+    if (std::fabs(in.cpadY) > 0.01f) {
+        notifScroll_.scrollBy(-in.cpadY * 270.0f * dt);
+        if (!notifications_.empty()) {
+            int idx = static_cast<int>((notifScroll_.offset() + 20.0f) / 52.0f);
+            notifSelectedIdx_ = std::max(0, std::min(idx, static_cast<int>(notifications_.size()) - 1));
+        }
+    }
     if (in.touchDown && in.touchY >= listTop && in.touchY < listBot) notifScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && notifScroll_.isDragging()) notifScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && notifScroll_.isDragging()) notifScroll_.endDrag();
@@ -634,6 +724,7 @@ void MoonskyApp::updateNotifications(float dt, const InputState& in) {
     }
 
     if (!notifications_.empty()) {
+        notifSelectedIdx_ = std::max(0, std::min(notifSelectedIdx_, static_cast<int>(notifications_.size()) - 1));
         if (in.navDown && notifSelectedIdx_ + 1 < static_cast<int>(notifications_.size())) {
             notifSelectedIdx_++;
             notifScroll_.ensureVisible(notifSelectedIdx_ * 52.0f, (notifSelectedIdx_ + 1) * 52.0f);
@@ -670,7 +761,7 @@ void MoonskyApp::renderNotificationsTop() {
                            M3ETheme::typography().titleLarge, theme_.onSurface, true, true);
         return;
     }
-    const auto& n = notifications_[std::min<int>(notifSelectedIdx_, notifications_.size() - 1)];
+    const auto& n = notifications_[std::max(0, std::min<int>(notifSelectedIdx_, static_cast<int>(notifications_.size()) - 1))];
     renderer_.drawRoundedRect(14.0f, 32.0f, Renderer::kTopW - 28.0f, 186.0f, 22.0f, theme_.surfaceContainerLow);
     M3EComponents::drawAvatar(renderer_, imageCache_, theme_, n.author.avatar, n.author.bestName(), 30.0f, 46.0f, 42.0f, true);
     renderer_.drawTextTruncated(n.author.bestName(), 84.0f, 48.0f, 270.0f, M3ETheme::typography().headline, theme_.onSurface, true);
@@ -693,21 +784,31 @@ void MoonskyApp::renderNotificationsTop() {
         renderer_.drawWrappedText(n.recordText, 28.0f, 128.0f, Renderer::kTopW - 56.0f,
                                   M3ETheme::typography().bodyLarge, theme_.onSurface, 4);
     }
-    renderer_.drawText("A: Open Thread/Profile  ·  Y: Mark All Read",
+    renderer_.drawText("A: Open Thread/Profile  ·  Y: Mark All Read  ·  Stick: Scroll",
                        Renderer::kTopW * 0.5f, 198.0f, 0.33f, theme_.primary, true, true);
 }
 
 void MoonskyApp::renderNotificationsBottom() {
-    M3EComponents::drawTopAppBar(renderer_, theme_, "Notifications", false, IconType::Check, true, loading_, elapsedSec_);
+    // Clean compact filter chip bar at top (no redundant "Notifications" category text!)
+    renderer_.drawRect(0, 0.0f, Renderer::kBotW, 31.0f, theme_.surfaceContainerLow);
     static const char* kTabs[4] = {"All", "Mentions", "Follows", "Likes/RP"};
-    static const float kW[4] = {54.0f, 84.0f, 72.0f, 86.0f};
+    static const float kW[4] = {46.0f, 76.0f, 66.0f, 76.0f};
     float cx = 6.0f;
     for (int i = 0; i < 4; ++i) {
-        M3EComponents::drawChip(renderer_, theme_, Rect{cx, 38.0f, kW[i], 22.0f}, kTabs[i], notifSubTab_ == i);
+        M3EComponents::drawChip(renderer_, theme_, Rect{cx, 4.5f, kW[i], 22.0f}, kTabs[i], notifSubTab_ == i);
         cx += kW[i] + 4.0f;
     }
+    renderer_.drawCircle(Renderer::kBotW - 17.0f, 15.5f, 11.5f, theme_.primaryContainer);
+    renderer_.drawIcon(IconType::Check, Renderer::kBotW - 17.0f, 15.5f, 11.0f, theme_.onPrimaryContainer);
+    if (loading_) {
+        float prog = 0.35f + 0.35f * (0.5f + 0.5f * std::sin(elapsedSec_ * 2.2f));
+        renderer_.drawWavyProgress(0.0f, 30.5f, Renderer::kBotW, prog, elapsedSec_ * 4.5f,
+                                   theme_.surfaceContainerHighest, theme_.primary);
+    } else {
+        renderer_.drawRect(0, 31.0f, Renderer::kBotW, 1.0f, theme_.outlineVariant);
+    }
 
-    constexpr float listTop = 64.0f;
+    constexpr float listTop = 32.0f;
     constexpr float listBot = Renderer::kBotH - 40.0f;
     renderer_.pushClip(0, listTop, Renderer::kBotW, listBot - listTop);
     float y = listTop + 4.0f - notifScroll_.offset();
@@ -758,19 +859,17 @@ void MoonskyApp::updateProfile(float dt, const InputState& in) {
     if (in.pressedL()) { profileSubTab_ = (profileSubTab_ + 7) % 8; fetchProfileContent(false); }
     else if (in.pressedR()) { profileSubTab_ = (profileSubTab_ + 1) % 8; fetchProfileContent(false); }
 
-    // Top right icon: Settings on own profile, Refresh on other user
-    if (in.tapped && in.tapY < 34.0f && in.tapX > Renderer::kBotW - 38.0f) {
-        if (viewingOwnProfile_) {
-            settingsSelectedIdx_ = 0;
-            pushScreen(AppScreen::Settings);
-        } else {
-            fetchProfile(viewedProfile_.did, false);
-        }
+    // On MainTabs (own profile), skip the redundant "My Profile" TopAppBar for +34px more content!
+    float baseY = isStackScreen ? 36.0f : 4.0f;
+
+    // Top right icon only when stacked UserProfile bar is visible
+    if (isStackScreen && in.tapped && in.tapY < 34.0f && in.tapX > Renderer::kBotW - 38.0f) {
+        fetchProfile(viewedProfile_.did, false);
         return;
     }
 
-    // Quick Action Row (y: 36..62)
-    if (in.tapped && in.tapY >= 36.0f && in.tapY < 64.0f) {
+    // Quick Action Row (y: baseY .. baseY + 26)
+    if (in.tapped && in.tapY >= baseY && in.tapY < baseY + 28.0f) {
         if (viewingOwnProfile_) {
             if (in.tapX < 66.0f) {
                 editDisplayName_ = myProfile_.displayName;
@@ -797,7 +896,6 @@ void MoonskyApp::updateProfile(float dt, const InputState& in) {
             } else if (in.tapX < 146.0f) {
                 openChatWithActor(viewedProfile_.did);
             } else if (in.tapX < 204.0f) {
-                // Mute / Unmute user
                 std::string did = viewedProfile_.did;
                 bool m = viewedProfile_.viewerMuted;
                 worker_.enqueue([this, did, m]() {
@@ -811,7 +909,6 @@ void MoonskyApp::updateProfile(float dt, const InputState& in) {
                     });
                 });
             } else if (in.tapX < 262.0f) {
-                // Block / Unblock user
                 std::string did = viewedProfile_.did;
                 bool blk = viewedProfile_.isBlocking();
                 std::string bUri = viewedProfile_.viewerBlockingUri;
@@ -836,8 +933,8 @@ void MoonskyApp::updateProfile(float dt, const InputState& in) {
         return;
     }
 
-    // Followers / Following / Sub-tabs strip (y: 66..90)
-    if (in.tapped && in.tapY >= 66.0f && in.tapY < 92.0f) {
+    // Followers / Following / Sub-tabs strip (y: baseY + 29 .. baseY + 54)
+    if (in.tapped && in.tapY >= baseY + 28.0f && in.tapY < baseY + 54.0f) {
         if (in.tapX < 74.0f) {
             openActorList("Followers", "followers", viewedProfile_.did);
         } else if (in.tapX < 148.0f) {
@@ -849,37 +946,62 @@ void MoonskyApp::updateProfile(float dt, const InputState& in) {
         return;
     }
 
-    constexpr float listTop = 94.0f;
+    float listTop = baseY + 56.0f;
     float listBot = isStackScreen ? Renderer::kBotH : (Renderer::kBotH - 40.0f);
 
-    size_t count = 0;
-    if (profileSubTab_ <= 4) count = profilePosts_.size();
-    else if (profileSubTab_ == 5) count = profileFeeds_.size();
-    else if (profileSubTab_ == 6) count = profileLists_.size();
-    else count = profileStarterPacks_.size();
+    std::vector<float> itemY, itemH;
+    float totalH = 4.0f;
+    if (profileSubTab_ <= 4) {
+        for (const auto& p : profilePosts_) {
+            float h = M3EComponents::measurePostCardHeight(renderer_, p, Renderer::kBotW - 16.0f, true);
+            itemY.push_back(totalH);
+            itemH.push_back(h);
+            totalH += h + 6.0f;
+        }
+    } else {
+        size_t count = (profileSubTab_ == 5) ? profileFeeds_.size()
+                       : ((profileSubTab_ == 6) ? profileLists_.size() : profileStarterPacks_.size());
+        for (size_t i = 0; i < count; ++i) {
+            itemY.push_back(totalH);
+            itemH.push_back(42.0f);
+            totalH += 48.0f;
+        }
+    }
+    size_t count = itemY.size();
+    profileScroll_.setBounds(totalH + 8.0f, listBot - listTop);
 
-    float rowH = (profileSubTab_ <= 4) ? 84.0f : 48.0f;
-    profileScroll_.setBounds(count * rowH + 16.0f, listBot - listTop);
+    // Left Stick smooth scrolling!
+    if (std::fabs(in.cpadY) > 0.01f) {
+        profileScroll_.scrollBy(-in.cpadY * 280.0f * dt);
+        if (count > 0) {
+            profileSelectedIdx_ = findSelectedRowForScroll(itemY, itemH, profileScroll_.offset());
+        }
+    }
+
     if (in.touchDown && in.touchY >= listTop && in.touchY < listBot) profileScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && profileScroll_.isDragging()) profileScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && profileScroll_.isDragging()) profileScroll_.endDrag();
     profileScroll_.update(dt);
 
     if (count > 0) {
+        profileSelectedIdx_ = std::max(0, std::min(profileSelectedIdx_, static_cast<int>(count) - 1));
         if (in.navDown && profileSelectedIdx_ + 1 < static_cast<int>(count)) {
             profileSelectedIdx_++;
-            profileScroll_.ensureVisible(profileSelectedIdx_ * rowH, (profileSelectedIdx_ + 1) * rowH);
+            profileScroll_.ensureVisible(itemY[profileSelectedIdx_], itemY[profileSelectedIdx_] + itemH[profileSelectedIdx_]);
         } else if (in.navUp && profileSelectedIdx_ > 0) {
             profileSelectedIdx_--;
-            profileScroll_.ensureVisible(profileSelectedIdx_ * rowH, (profileSelectedIdx_ + 1) * rowH);
+            profileScroll_.ensureVisible(itemY[profileSelectedIdx_], itemY[profileSelectedIdx_] + itemH[profileSelectedIdx_]);
         }
         int actIdx = -1;
         if (in.pressedA()) actIdx = profileSelectedIdx_;
         if (in.tapped && in.tapY >= listTop && in.tapY < listBot) {
-            int idx = static_cast<int>((in.tapY - listTop + profileScroll_.offset()) / rowH);
-            if (idx >= 0 && idx < static_cast<int>(count)) {
-                if (profileSelectedIdx_ == idx) actIdx = idx;
-                else profileSelectedIdx_ = idx;
+            float cy = in.tapY - listTop + profileScroll_.offset();
+            for (size_t i = 0; i < count; ++i) {
+                if (cy >= itemY[i] && cy <= itemY[i] + itemH[i]) {
+                    if (profileSelectedIdx_ == static_cast<int>(i)) actIdx = static_cast<int>(i);
+                    else profileSelectedIdx_ = static_cast<int>(i);
+                    break;
+                }
             }
         }
         if (actIdx >= 0) {
@@ -901,8 +1023,8 @@ void MoonskyApp::renderProfileTop() {
     renderer_.drawGradientRect(0, 22.0f, Renderer::kTopW, 64.0f, theme_.heroGradTop, theme_.heroGradBottom);
     CachedImage* ban = imageCache_.getOrRequest(p.banner, 256, false);
 #ifdef __3DS__
-    if (ban && ban->ready) {
-        renderer_.drawTexture(ban->image, 0, 22.0f, Renderer::kTopW, 64.0f, ban->fadeAlpha);
+    if (ban && ban->ready && !ban->frames.empty()) {
+        renderer_.drawTexture(ban->currentImage(), 0, 22.0f, Renderer::kTopW, 64.0f, ban->fadeAlpha);
     }
 #else
     (void)ban;
@@ -939,43 +1061,60 @@ void MoonskyApp::renderProfileTop() {
     // Bottom active tab hint
     static const char* kTabNames[8] = {"Posts", "Replies", "Media", "Videos", "Likes", "Feeds", "Lists", "Starter Packs"};
     renderer_.drawRect(0, Renderer::kTopH - 18.0f, Renderer::kTopW, 18.0f, theme_.surfaceContainer);
-    renderer_.drawText("Tab: " + std::string(kTabNames[profileSubTab_]) + " (L/R switch)  ·  A:Open  Y:Like  X:Actions",
-                       Renderer::kTopW * 0.5f, Renderer::kTopH - 15.0f, 0.32f, theme_.onSurfaceVariant, false, true);
+    renderer_.drawText("Tab: " + std::string(kTabNames[profileSubTab_]) + " (L/R)  ·  A:Open  Y:Like  X:Actions  Stick:Scroll",
+                       Renderer::kTopW * 0.5f, Renderer::kTopH - 15.0f, 0.31f, theme_.onSurfaceVariant, false, true);
 }
 
 void MoonskyApp::renderProfileBottom() {
     bool isStackScreen = (currentScreen() == AppScreen::UserProfile);
-    M3EComponents::drawTopAppBar(renderer_, theme_, viewingOwnProfile_ ? "My Profile" : ("@" + viewedProfile_.handle),
-                                 isStackScreen, viewingOwnProfile_ ? IconType::Settings : IconType::Refresh,
-                                 true, loading_, elapsedSec_);
-
-    // Action row (y: 38..62)
-    if (viewingOwnProfile_) {
-        M3EComponents::drawButton(renderer_, theme_, Rect{6.0f, 38.0f, 58.0f, 24.0f}, "Edit", ButtonStyle::Tonal);
-        M3EComponents::drawButton(renderer_, theme_, Rect{68.0f, 38.0f, 62.0f, 24.0f}, "Saved", ButtonStyle::Tonal);
-        M3EComponents::drawButton(renderer_, theme_, Rect{134.0f, 38.0f, 50.0f, 24.0f}, "Lists", ButtonStyle::Outlined);
-        M3EComponents::drawButton(renderer_, theme_, Rect{188.0f, 38.0f, 62.0f, 24.0f}, "Safety", ButtonStyle::Outlined);
-        M3EComponents::drawButton(renderer_, theme_, Rect{254.0f, 38.0f, 60.0f, 24.0f}, "Prefs", ButtonStyle::Filled);
+    if (isStackScreen) {
+        M3EComponents::drawTopAppBar(renderer_, theme_, "@" + viewedProfile_.handle,
+                                     true, IconType::Refresh, true, loading_, elapsedSec_);
     } else {
-        M3EComponents::drawButton(renderer_, theme_, Rect{6.0f, 38.0f, 76.0f, 24.0f},
-                                  viewedProfile_.isFollowing() ? "Following" : "Follow",
-                                  viewedProfile_.isFollowing() ? ButtonStyle::Outlined : ButtonStyle::Filled);
-        M3EComponents::drawButton(renderer_, theme_, Rect{86.0f, 38.0f, 58.0f, 24.0f}, "DM", ButtonStyle::Tonal);
-        M3EComponents::drawButton(renderer_, theme_, Rect{148.0f, 38.0f, 54.0f, 24.0f},
-                                  viewedProfile_.viewerMuted ? "Unmute" : "Mute", ButtonStyle::Outlined);
-        M3EComponents::drawButton(renderer_, theme_, Rect{206.0f, 38.0f, 54.0f, 24.0f},
-                                  viewedProfile_.isBlocking() ? "Unblk" : "Block", ButtonStyle::Danger);
-        M3EComponents::drawButton(renderer_, theme_, Rect{264.0f, 38.0f, 50.0f, 24.0f}, "Report", ButtonStyle::Danger);
+        // No redundant "My Profile" category header on MainTabs!
+        renderer_.drawRect(0, 0.0f, Renderer::kBotW, 59.0f, theme_.surfaceContainerLow);
     }
 
-    // Followers / Following / Active Tab cycler (y: 66..88)
+    float baseY = isStackScreen ? 38.0f : 4.0f;
+
+    // Action row (y: baseY .. baseY + 24)
+    if (viewingOwnProfile_) {
+        M3EComponents::drawButton(renderer_, theme_, Rect{6.0f, baseY, 58.0f, 24.0f}, "Edit", ButtonStyle::Tonal);
+        M3EComponents::drawButton(renderer_, theme_, Rect{68.0f, baseY, 62.0f, 24.0f}, "Saved", ButtonStyle::Tonal);
+        M3EComponents::drawButton(renderer_, theme_, Rect{134.0f, baseY, 50.0f, 24.0f}, "Lists", ButtonStyle::Outlined);
+        M3EComponents::drawButton(renderer_, theme_, Rect{188.0f, baseY, 62.0f, 24.0f}, "Safety", ButtonStyle::Outlined);
+        M3EComponents::drawButton(renderer_, theme_, Rect{254.0f, baseY, 60.0f, 24.0f}, "Prefs", ButtonStyle::Filled);
+    } else {
+        M3EComponents::drawButton(renderer_, theme_, Rect{6.0f, baseY, 76.0f, 24.0f},
+                                  viewedProfile_.isFollowing() ? "Following" : "Follow",
+                                  viewedProfile_.isFollowing() ? ButtonStyle::Outlined : ButtonStyle::Filled);
+        M3EComponents::drawButton(renderer_, theme_, Rect{86.0f, baseY, 58.0f, 24.0f}, "DM", ButtonStyle::Tonal);
+        M3EComponents::drawButton(renderer_, theme_, Rect{148.0f, baseY, 54.0f, 24.0f},
+                                  viewedProfile_.viewerMuted ? "Unmute" : "Mute", ButtonStyle::Outlined);
+        M3EComponents::drawButton(renderer_, theme_, Rect{206.0f, baseY, 54.0f, 24.0f},
+                                  viewedProfile_.isBlocking() ? "Unblk" : "Block", ButtonStyle::Danger);
+        M3EComponents::drawButton(renderer_, theme_, Rect{264.0f, baseY, 50.0f, 24.0f}, "Report", ButtonStyle::Danger);
+    }
+
+    // Followers / Following / Active Tab cycler
+    float chipY = baseY + 29.0f;
     static const char* kTabNames[8] = {"Posts", "Replies", "Media", "Videos", "Likes", "Feeds", "Lists", "Packs"};
-    M3EComponents::drawChip(renderer_, theme_, Rect{6.0f, 67.0f, 68.0f, 22.0f}, "Followers", false);
-    M3EComponents::drawChip(renderer_, theme_, Rect{78.0f, 67.0f, 68.0f, 22.0f}, "Following", false);
-    M3EComponents::drawChip(renderer_, theme_, Rect{150.0f, 67.0f, 164.0f, 22.0f},
+    M3EComponents::drawChip(renderer_, theme_, Rect{6.0f, chipY, 68.0f, 22.0f}, "Followers", false);
+    M3EComponents::drawChip(renderer_, theme_, Rect{78.0f, chipY, 68.0f, 22.0f}, "Following", false);
+    M3EComponents::drawChip(renderer_, theme_, Rect{150.0f, chipY, 164.0f, 22.0f},
                             "Tab: " + std::string(kTabNames[profileSubTab_]) + " (Tap/LR)", true);
 
-    constexpr float listTop = 94.0f;
+    float listTop = isStackScreen ? 94.0f : 60.0f;
+    if (!isStackScreen) {
+        if (loading_) {
+            float prog = 0.35f + 0.35f * (0.5f + 0.5f * std::sin(elapsedSec_ * 2.2f));
+            renderer_.drawWavyProgress(0.0f, listTop - 1.5f, Renderer::kBotW, prog, elapsedSec_ * 4.5f,
+                                       theme_.surfaceContainerHighest, theme_.primary);
+        } else {
+            renderer_.drawRect(0, listTop - 1.0f, Renderer::kBotW, 1.0f, theme_.outlineVariant);
+        }
+    }
+
     float listBot = isStackScreen ? Renderer::kBotH : (Renderer::kBotH - 40.0f);
     renderer_.pushClip(0, listTop, Renderer::kBotW, listBot - listTop);
     float y = listTop + 4.0f - profileScroll_.offset();
@@ -992,32 +1131,38 @@ void MoonskyApp::renderProfileBottom() {
     } else if (profileSubTab_ == 5) {
         for (size_t i = 0; i < profileFeeds_.size(); ++i) {
             bool sel = static_cast<int>(i) == profileSelectedIdx_;
-            renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 42.0f, 12.0f,
-                                      sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
-            renderer_.drawTextTruncated(profileFeeds_[i].displayName, 18.0f, y + 7.0f, 280.0f,
-                                        M3ETheme::typography().titleMedium, theme_.onSurface, true);
-            renderer_.drawTextTruncated(profileFeeds_[i].description, 18.0f, y + 22.0f, 280.0f, 0.32f, theme_.onSurfaceVariant);
+            if (y + 44.0f >= listTop && y <= listBot) {
+                renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 42.0f, 12.0f,
+                                          sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
+                renderer_.drawTextTruncated(profileFeeds_[i].displayName, 18.0f, y + 7.0f, 280.0f,
+                                            M3ETheme::typography().titleMedium, theme_.onSurface, true);
+                renderer_.drawTextTruncated(profileFeeds_[i].description, 18.0f, y + 22.0f, 280.0f, 0.32f, theme_.onSurfaceVariant);
+            }
             y += 48.0f;
         }
     } else if (profileSubTab_ == 6) {
         for (size_t i = 0; i < profileLists_.size(); ++i) {
             bool sel = static_cast<int>(i) == profileSelectedIdx_;
-            renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 42.0f, 12.0f,
-                                      sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
-            renderer_.drawTextTruncated(profileLists_[i].name, 18.0f, y + 7.0f, 280.0f,
-                                        M3ETheme::typography().titleMedium, theme_.onSurface, true);
-            renderer_.drawTextTruncated(profileLists_[i].description, 18.0f, y + 22.0f, 280.0f, 0.32f, theme_.onSurfaceVariant);
+            if (y + 44.0f >= listTop && y <= listBot) {
+                renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 42.0f, 12.0f,
+                                          sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
+                renderer_.drawTextTruncated(profileLists_[i].name, 18.0f, y + 7.0f, 280.0f,
+                                            M3ETheme::typography().titleMedium, theme_.onSurface, true);
+                renderer_.drawTextTruncated(profileLists_[i].description, 18.0f, y + 22.0f, 280.0f, 0.32f, theme_.onSurfaceVariant);
+            }
             y += 48.0f;
         }
     } else {
         for (size_t i = 0; i < profileStarterPacks_.size(); ++i) {
             bool sel = static_cast<int>(i) == profileSelectedIdx_;
-            renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 42.0f, 12.0f,
-                                      sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
-            renderer_.drawTextTruncated(profileStarterPacks_[i].name, 18.0f, y + 7.0f, 280.0f,
-                                        M3ETheme::typography().titleMedium, theme_.onSurface, true);
-            renderer_.drawText(formatCompactCount(profileStarterPacks_[i].joinedAllTimeCount) + " joined",
-                               18.0f, y + 22.0f, 0.32f, theme_.primary);
+            if (y + 44.0f >= listTop && y <= listBot) {
+                renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 42.0f, 12.0f,
+                                          sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
+                renderer_.drawTextTruncated(profileStarterPacks_[i].name, 18.0f, y + 7.0f, 280.0f,
+                                            M3ETheme::typography().titleMedium, theme_.onSurface, true);
+                renderer_.drawText(formatCompactCount(profileStarterPacks_[i].joinedAllTimeCount) + " joined",
+                                   18.0f, y + 22.0f, 0.32f, theme_.primary);
+            }
             y += 48.0f;
         }
     }
@@ -1043,7 +1188,6 @@ void MoonskyApp::updateEditProfile(float dt, const InputState& in) {
             if (in.tapX < 160.0f) openSdPicker(SdPickerTarget::ProfileAvatar);
             else openSdPicker(SdPickerTarget::ProfileBanner);
         } else if (in.tapY >= 170.0f && in.tapY < 214.0f) {
-            // Save profile changes via putRecord
             loading_ = true;
             std::string dn = editDisplayName_, bio = editBio_, av = editAvatarPath_, bn = editBannerPath_;
             worker_.enqueue([this, dn, bio, av, bn]() {
@@ -1108,12 +1252,20 @@ void MoonskyApp::updateActorList(float dt, const InputState& in) {
         return;
     }
     actorListScroll_.setBounds(actorListItems_.size() * 48.0f + 16.0f, Renderer::kBotH - 36.0f);
+    if (std::fabs(in.cpadY) > 0.01f) {
+        actorListScroll_.scrollBy(-in.cpadY * 270.0f * dt);
+        if (!actorListItems_.empty()) {
+            int idx = static_cast<int>((actorListScroll_.offset() + 20.0f) / 48.0f);
+            actorListSel_ = std::max(0, std::min(idx, static_cast<int>(actorListItems_.size()) - 1));
+        }
+    }
     if (in.touchDown && in.touchY >= 36.0f) actorListScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && actorListScroll_.isDragging()) actorListScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && actorListScroll_.isDragging()) actorListScroll_.endDrag();
     actorListScroll_.update(dt);
 
     if (!actorListItems_.empty()) {
+        actorListSel_ = std::max(0, std::min(actorListSel_, static_cast<int>(actorListItems_.size()) - 1));
         if (in.navDown && actorListSel_ + 1 < static_cast<int>(actorListItems_.size())) {
             actorListSel_++;
             actorListScroll_.ensureVisible(actorListSel_ * 48.0f, (actorListSel_ + 1) * 48.0f);
@@ -1149,13 +1301,13 @@ void MoonskyApp::renderActorListTop() {
                            theme_.onSurfaceVariant, true, true);
         return;
     }
-    const auto& a = actorListItems_[std::min<int>(actorListSel_, actorListItems_.size() - 1)];
+    const auto& a = actorListItems_[std::max(0, std::min<int>(actorListSel_, static_cast<int>(actorListItems_.size()) - 1))];
     renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 180.0f, 22.0f, theme_.surfaceContainerLow);
     M3EComponents::drawAvatar(renderer_, imageCache_, theme_, a.avatar, a.bestName(), 30.0f, 48.0f, 46.0f, true);
     renderer_.drawTextTruncated(a.bestName(), 88.0f, 52.0f, 270.0f, M3ETheme::typography().headline, theme_.onSurface, true);
     renderer_.drawTextTruncated("@" + a.handle, 88.0f, 74.0f, 270.0f, M3ETheme::typography().labelLarge, theme_.onSurfaceVariant);
     renderer_.drawWrappedText(a.description, 30.0f, 108.0f, 340.0f, M3ETheme::typography().bodyMedium, theme_.onSurface, 4);
-    renderer_.drawText("A: Open Profile  ·  Y: Follow / Unfollow", 30.0f, 194.0f, 0.34f, theme_.primary, true);
+    renderer_.drawText("A: Open Profile  ·  Y: Follow / Unfollow  ·  Stick: Scroll", 30.0f, 194.0f, 0.34f, theme_.primary, true);
 }
 
 void MoonskyApp::renderActorListBottom() {

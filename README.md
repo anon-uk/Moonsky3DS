@@ -8,13 +8,15 @@ A full-featured, native **Bluesky** client built for **New Nintendo 3DS / New 3D
 
 - **Built for New Nintendo 3DS Hardware**
   - Unlocks full **804 MHz CPU + L2 Cache** (`osSetSpeedupEnable(true)`).
-  - Pins all HTTPS networking, JSON parsing, and JPEG/PNG decoding to **dedicated Core 2**, keeping UI & spring animations locked at **60 FPS**.
-  - Uses New 3DS **256 MB FCRAM** for a **128-texture LRU PICA200 GPU image cache** and 512 px zoomable media lightbox.
-  - Native **C-Stick** analog scrolling & image panning, plus **ZL / ZR** instant main-tab switching and **L / R** sub-tab switching.
+  - **800px Wide Mode** toggle on the Top Screen (`gfxSetWide(true)` + crisp 400×240 logical layout at full 800×240 physical clarity).
+  - Dedicated background worker threads for API calls and media downloads/decoding (with persistent HTTP/TLS keep-alive and cached text layout), keeping UI & spring animations locked at **60 FPS**.
+  - Hardware-accelerated **H.264 Bluesky HLS Video & GIF-Video playback** (`mvd:STD`) plus native multi-frame **animated GIF** playback (`3ds-giflib`) and automatic Bluesky CDN JPEG fetching.
+  - Accurate **0–100% real battery indicator** via `mcu::HWC` with charging indicator.
+  - Smooth **Left Stick (Circle Pad)** scrolling, **D-Pad** discrete selection, **ZL / ZR** main-tab switching, and **L / R** sub-tab switching.
 - **In-App Updating**
   - Automatically checks GitHub Releases on startup (or manually in Settings / Login gear menu) and downloads & installs new `.cia` updates directly via the 3DS AM service (or atomically replaces `.3dsx` in Homebrew Launcher) with a live M3E wavy progress bar and one-tap relaunch.
 - **Material 3 Expressive Blue Design System**
-  - Full M3E tonal surface hierarchy (`surfaceContainerLowest` → `surfaceContainerHighest`), emphasized typography, pill & squircle morphing shapes.
+  - Full M3E tonal surface hierarchy (`surfaceContainerLowest` → `surfaceContainerHighest`), crisp high-legibility vector icons, and clean bottom-screen layouts without redundant category headers.
   - **3 Blue Theme Modes**: `Blue Dark`, `Blue Light`, and `Midnight OLED`.
   - **4 Blue Expressive Accents**: `Bluesky Azure`, `Cobalt Expressive`, `Sky Mist`, and `Deep Ocean`.
   - **Real Damped Harmonic Spring Physics** separating **Spatial Springs** (playful overshoot/bounce on tabs, FAB, like heart pop, sheets, rubber-band overscroll) from **Effects Springs** (critically damped color & opacity transitions with zero flicker), plus an animated M3E **morphing polygon loading indicator** and **wavy progress bar**.
@@ -25,21 +27,23 @@ A full-featured, native **Bluesky** client built for **New Nintendo 3DS / New 3D
 ## Complete Official Bluesky Feature Set
 
 - **Authentication & Multi-Account**
-  - App Password login, optional 2FA email token, custom/self-hosted **PDS** URL support with automatic `didDoc` PDS resolution, automatic JWT refresh on `ExpiredToken`, and persistent multi-account switcher (`sdmc:/3ds/Moonsky3DS/accounts.json`).
+  - Clean minimal Login screen (Email/Handle + Password + bottom-left Gear options + automatic 2FA verification follow-up screen).
+  - Custom/self-hosted **PDS** URL support with automatic `didDoc` PDS resolution, automatic JWT refresh on `ExpiredToken`, and persistent multi-account switcher (`sdmc:/3ds/Moonsky3DS/accounts.json`).
   - Bundled Mozilla root CA certificate store (`romfs:/cacert.pem`) for modern TLS 1.2/1.3 HTTPS.
 - **Feeds & Timelines**
-  - Following timeline + pinned Custom Feeds & Lists switcher (`savedFeedsPrefV2`), pull-to-refresh, cursor pagination, and optimistic Like / Repost / Bookmark actions.
-  - Rich Top-Screen post showcase with GPU-decoded multi-photo grids, ALT badges, video thumbnail cards, external link cards, quoted post previews, and color-highlighted `@mentions`, `#hashtags`, and URLs.
+  - Following timeline + pinned Custom Feeds & Lists switcher (`savedFeedsPrefV2`), pull-to-refresh, cursor pagination, and optimistic Like / Repost / Bookmark actions with automatic error rollback.
+  - Rich Top-Screen post showcase with GPU-decoded avatars, multi-photo grids, live animated Tenor/Giphy GIFs, playable HLS video & GIF-video cards, ALT badges, external link cards, quoted post previews, Unicode/emoji sanitization, and color-highlighted `@mentions`, `#hashtags`, and URLs.
 - **Post Composer & Self-Threads**
   - Native 3DS Software Keyboard (`swkbd`) with live 300-grapheme counter & M3E wavy progress bar.
   - Automatic rich-text facet generation with `@mention` DID resolution, `#hashtag`, and URL detection.
   - Multi-post **Self-Thread** authoring, Quote Posts, Replies, External Link embeds.
   - Built-in **SD Card Photo Picker** (`sdmc:/DCIM/`) to upload up to 4 JPEG/PNG photos with per-image **Alt Text**.
   - **Threadgate** (Who can reply: Everyone / Mentioned / Following / Followers / Nobody), **Postgate** (Allow / Disable quotes), Self Content Labels, Language tags, and SD Card Drafts.
-- **Threads, Engagement & Media Viewer**
+- **Threads, Video Player & Media Viewer**
   - Full ancestor chain + focal post + nested replies.
   - Liked By, Reposted By, Pin/Delete own posts, Hide Post, Mute Thread.
-  - Fullscreen 400×240 **Media Lightbox** with zoom (`1×–3×`), C-Stick/Circle Pad pan, Alt-Text reader, and **Save to SD Card** (`sdmc:/3ds/Moonsky3DS/downloads/`).
+  - Hardware-accelerated **HLS Video & GIF-Video Player** (Play/Pause, Restart, wavy progress bar, Alt Text).
+  - Fullscreen **Media Lightbox** with zoom (`1×–3×`), Left Stick pan, animated GIF playback, Alt-Text reader, and **Save to SD Card** (`sdmc:/3ds/Moonsky3DS/downloads/`).
 - **Explore & Search**
   - Live Trending Topics (`app.bsky.unspecced.getTrends`), Search Posts (`Top` / `Latest`), Search People, Custom Feeds Directory (pin/unpin directly to Home), and Suggested Accounts.
 - **Direct Messages (Bluesky Chat)**
@@ -61,14 +65,14 @@ A full-featured, native **Bluesky** client built for **New Nintendo 3DS / New 3D
 | Input | Action |
 |---|---|
 | **Touchscreen** | Tap cards/buttons, drag to scroll with kinetic fling, pull down to refresh |
-| **D-Pad / Circle Pad** | Navigate posts, lists, menus, and pan zoomed photos |
-| **C-Stick (N3DS)** | Smoothly scroll Top-Screen post preview or pan Media Lightbox |
+| **Left Stick (Circle Pad)** | Smoothly scroll feeds, lists, notifications, & chats; pan zoomed photos |
+| **D-Pad** | Step selection cleanly up/down/left/right through posts, menus, and photos |
 | **ZL / ZR (N3DS)** | Switch between main tabs (Home, Search, Chat, Alerts, Profile) |
 | **L / R** | Switch sub-tabs (Pinned Feeds, Explore tabs, Profile tabs) / Zoom Media |
-| **A** | Open Thread / Confirm / Edit text |
-| **B** | Go Back / Close modal |
-| **Y** | Quick Like (posts) / Quick Follow (people) / Mark Read (notifications) |
-| **X** | Open Post Actions sheet / Quick Search (Explore) / New Chat (Chat) |
+| **A** | Open Thread / Play-Pause Video / Confirm / Edit text |
+| **B** | Go Back / Close modal or Video Player |
+| **Y** | Quick Like (posts) / Quick Follow (people) / Mark Read (notifications) / Restart Video |
+| **X** | Open Post Actions (Play Video, Photos, Repost, Quote, Bookmark) / Quick Search / New Chat |
 | **SELECT** | Open Post Composer from any main tab |
 | **START + L + R** | Exit cleanly to Homebrew Launcher |
 
@@ -102,7 +106,7 @@ Sign in using your Bluesky handle/email and an **App Password** (create one at `
 Produces `Moonsky3DS.3dsx` and `Moonsky3DS.smdh`.
 
 ### With Local devkitPro / devkitARM
-Requires `devkitARM`, `libctru`, `citro2d`, `citro3d`, `3ds-curl`, `3ds-mbedtls`, `3ds-libjpeg-turbo`, `3ds-libpng`, and `3ds-zlib`:
+Requires `devkitARM`, `libctru`, `citro2d`, `citro3d`, `3ds-curl`, `3ds-mbedtls`, `3ds-libjpeg-turbo`, `3ds-libpng`, `3ds-giflib`, and `3ds-zlib`:
 ```bash
 make -j$(nproc)
 ```

@@ -150,6 +150,7 @@ void parseEmbed(const JsonValue& embed, PostView& post) {
         post.video.playlistUrl = embed.str("playlist");
         post.video.thumbnailUrl = embed.str("thumbnail");
         post.video.alt = embed.str("alt");
+        post.video.isGif = (embed.str("presentation") == "gif");
         if (embed.has("aspectRatio")) {
             post.video.width = static_cast<int>(embed["aspectRatio"].integer("width"));
             post.video.height = static_cast<int>(embed["aspectRatio"].integer("height"));
@@ -161,6 +162,13 @@ void parseEmbed(const JsonValue& embed, PostView& post) {
         post.external.title = ext.str("title");
         post.external.description = ext.str("description");
         post.external.thumbUrl = ext.str("thumb");
+        std::string lowUri = post.external.uri;
+        std::transform(lowUri.begin(), lowUri.end(), lowUri.begin(), [](unsigned char c) {
+            return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        });
+        post.external.isGif = (lowUri.find(".gif") != std::string::npos ||
+                               lowUri.find("media.tenor.com/") != std::string::npos ||
+                               lowUri.find("media.giphy.com/") != std::string::npos);
     } else if (type.find("embed.record#view") != std::string::npos) {
         parseRecordEmbed(embed["record"], post.quote);
     } else if (type.find("embed.recordWithMedia#view") != std::string::npos) {

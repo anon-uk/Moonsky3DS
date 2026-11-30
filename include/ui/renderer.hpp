@@ -50,7 +50,9 @@ enum class IconType {
     Refresh,
     Download,
     Globe,
-    Quote
+    Quote,
+    Play,
+    Pause
 };
 
 struct Rect {
@@ -74,12 +76,16 @@ public:
     bool init();
     void shutdown();
 
+    // New 3DS 800px Wide Mode for razor-sharp top screen rendering
+    void setWideMode(bool enable);
+    bool isWideMode() const { return wideMode_; }
+
     void beginFrame();
     void beginTopScreen(uint32_t clearColor);
     void beginBottomScreen(uint32_t clearColor);
     void endFrame();
 
-    // Scissor clipping (screen-space coords, automatically rotated for PICA200)
+    // Scissor clipping (screen-space coords, automatically rotated & scaled for PICA200)
     void pushClip(float x, float y, float w, float h);
     void popClip();
 
@@ -106,33 +112,52 @@ public:
     // Crisp vector icon renderer
     void drawIcon(IconType icon, float cx, float cy, float size, uint32_t color);
 
-    // Text rendering & layout (using citro2d system font)
+    // Text rendering & layout (using citro2d system font + emoji/symbol sanitization)
     float measureText(const std::string& text, float scale);
     void drawText(const std::string& text, float x, float y, float scale, uint32_t color,
                   bool emphasized = false, bool centered = false, bool rightAlign = false);
     void drawTextTruncated(const std::string& text, float x, float y, float maxW,
                            float scale, uint32_t color, bool emphasized = false);
 
-    // Word-wrapping text (with optional facet color highlighting); returns total height in px
+    // Word-wrapping text (with cached layout & optional facet highlighting); returns total height in px
     float measureWrappedHeight(const std::string& text, float maxW, float scale, int maxLines = 0);
     float drawWrappedText(const std::string& text, float x, float y, float maxW,
                           float scale, uint32_t color, int maxLines = 0,
                           const std::vector<Facet>* facets = nullptr,
                           uint32_t facetColor = 0);
 
-    // Hardware status icons (Wi-Fi bars, Battery)
+    // Hardware status icons (Wi-Fi bars, Real 0-100% Battery)
     void drawWifiIcon(float x, float y, int strength, uint32_t color, uint32_t dimColor);
-    void drawBatteryIcon(float x, float y, uint8_t level, bool charging, uint32_t color, uint32_t lowColor);
+    void drawBatteryIcon(float x, float y, int percent, bool charging, uint32_t color, uint32_t lowColor);
 
 #ifdef __3DS__
     void drawTexture(const C2D_Image& img, float x, float y, float w, float h, float alpha = 1.0f);
 #endif
 
 private:
+    struct WrapCacheEntry {
+        uint64_t keyHash = 0;
+        size_t textLen = 0;
+        int maxWInt = 0;
+        int scaleInt = 0;
+        int maxLines = 0;
+        std::vector<std::string> lines;
+        bool valid = false;
+    };
+
     float curScreenW_ = kTopW;
     float curScreenH_ = kTopH;
+    bool wideMode_ = false;
+    bool onTopScreen_ = false;
     std::vector<Rect> clipStack_;
+    std::vector<WrapCacheEntry> wrapCache_;
+    size_t wrapCacheCursor_ = 0;
+
     void applyCurrentClip();
+    const std::vector<std::string>& getWrappedLines(const std::string& text, float maxW, float scale, int maxLines);
+    float measureSanitized(const std::string& clean, float scale);
+    void drawSanitized(const std::string& clean, float x, float y, float scale, uint32_t color,
+                       bool emphasized, bool centered, bool rightAlign);
 
 #ifdef __3DS__
     C3D_RenderTarget* topTarget_ = nullptr;

@@ -23,11 +23,10 @@ struct InputState {
     float tapX = 0.0f;
     float tapY = 0.0f;
 
-    // Analog Circle Pad & New 3DS C-Stick (-1.0 .. +1.0)
+    // Left Stick (Circle Pad) dedicated exclusively to smooth scrolling (-1.0 .. +1.0)
+    // C-Stick is intentionally ignored.
     float cpadX = 0.0f;
     float cpadY = 0.0f;
-    float cstickX = 0.0f;
-    float cstickY = 0.0f;
 
     // Key helpers (cross-platform abstractions over libctru KEY_*)
     bool pressedA() const;
@@ -49,7 +48,7 @@ struct InputState {
     bool heldLeft() const;
     bool heldRight() const;
 
-    // Auto-repeating directional triggers (D-Pad + Circle Pad)
+    // Auto-repeating directional triggers (D-Pad only; Left Stick is for smooth scrolling)
     bool navUp = false;
     bool navDown = false;
     bool navLeft = false;

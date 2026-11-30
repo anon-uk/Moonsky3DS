@@ -124,6 +124,8 @@ AccessControlInfo:
     - hid:USER
     - http:C
     - ir:rst
+    - mcu::HWC
+    - mvd:STD
     - ndm:u
     - ptm:u
     - soc:U
@@ -131,7 +133,7 @@ AccessControlInfo:
 
 SystemControlInfo:
   SaveDataSize            : 0KB
-  RemasterVersion         : 1
+  RemasterVersion         : 2
   StackSize               : 0x40000
   Dependency:
     ac                    : 0x0004013000002402L
@@ -142,6 +144,8 @@ SystemControlInfo:
     hid                   : 0x0004013000001d02L
     http                  : 0x0004013000002902L
     ir                    : 0x0004013000003302L
+    mcu                   : 0x0004013000001f02L
+    mvd                   : 0x0004013020004102L
     ndm                   : 0x0004013000002b02L
     ptm                   : 0x0004013000002202L
     soc                   : 0x0004013000002e02L

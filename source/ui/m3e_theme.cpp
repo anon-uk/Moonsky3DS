@@ -150,10 +150,10 @@ M3EColorScheme M3ETheme::build(ThemeMode mode, BlueAccent accent) {
         c.surfaceContainerHigh = rgbHex(0xDCE9FA);
         c.surfaceContainerHighest = rgbHex(0xD1E1F6);
 
-        c.onSurface = rgbHex(0x0F1D2E);
-        c.onSurfaceVariant = rgbHex(0x43576E);
-        c.outline = rgbHex(0x6D8299);
-        c.outlineVariant = rgbHex(0xBDD0E6);
+        c.onSurface = rgbHex(0x0A1624);
+        c.onSurfaceVariant = rgbHex(0x31465E);
+        c.outline = rgbHex(0x556D87);
+        c.outlineVariant = rgbHex(0xAEC4DE);
 
         c.inverseSurface = rgbHex(0x1C2B3D);
         c.inverseOnSurface = rgbHex(0xEEF5FF);
@@ -197,10 +197,10 @@ M3EColorScheme M3ETheme::build(ThemeMode mode, BlueAccent accent) {
         c.surfaceContainerHigh = rgbHex(0x1F2E44);
         c.surfaceContainerHighest = rgbHex(0x283A54);
 
-        c.onSurface = rgbHex(0xE4EFFB);
-        c.onSurfaceVariant = rgbHex(0x9BB2CC);
-        c.outline = rgbHex(0x5E7692);
-        c.outlineVariant = rgbHex(0x2C3F58);
+        c.onSurface = rgbHex(0xEEF5FF);
+        c.onSurfaceVariant = rgbHex(0xB4CAE2);
+        c.outline = rgbHex(0x748FAD);
+        c.outlineVariant = rgbHex(0x38506E);
 
         c.inverseSurface = rgbHex(0xE4EFFB);
         c.inverseOnSurface = rgbHex(0x162231);
@@ -245,10 +245,10 @@ M3EColorScheme M3ETheme::build(ThemeMode mode, BlueAccent accent) {
         c.surfaceContainerHigh = rgbHex(0x122036);
         c.surfaceContainerHighest = rgbHex(0x1B2D4A);
 
-        c.onSurface = rgbHex(0xECF4FF);
-        c.onSurfaceVariant = rgbHex(0x8FA9C7);
-        c.outline = rgbHex(0x4D6582);
-        c.outlineVariant = rgbHex(0x1C2E45);
+        c.onSurface = rgbHex(0xF2F7FF);
+        c.onSurfaceVariant = rgbHex(0xADC5E0);
+        c.outline = rgbHex(0x6680A0);
+        c.outlineVariant = rgbHex(0x28405E);
 
         c.inverseSurface = rgbHex(0xECF4FF);
         c.inverseOnSurface = rgbHex(0x08101C);

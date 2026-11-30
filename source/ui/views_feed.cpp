@@ -7,6 +7,22 @@
 
 namespace moonsky {
 
+namespace {
+
+// Sync selected item index to whichever item sits near the upper third of the viewport while smooth-scrolling
+int findSelectedForScroll(const std::vector<float>& itemY, const std::vector<float>& itemH, float scrollOff) {
+    if (itemY.empty()) return 0;
+    float focusY = scrollOff + 28.0f;
+    for (size_t i = 0; i < itemY.size(); ++i) {
+        if (focusY <= itemY[i] + itemH[i] + 4.0f) {
+            return static_cast<int>(i);
+        }
+    }
+    return static_cast<int>(itemY.size()) - 1;
+}
+
+} // namespace
+
 // =========================================================================
 // HOME & PINNED FEEDS / LISTS
 // =========================================================================
@@ -21,18 +37,15 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
         fetchHomeFeed(false);
     }
 
-    // New 3DS C-Stick scrolls the Top Screen rich showcase!
-    if (std::fabs(in.cstickY) > 0.1f) {
-        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ - in.cstickY * 180.0f * dt));
-    }
-
-    // Compute total list height and item offsets
-    constexpr float listTop = 64.0f;
+    // Compact chip strip at y: 0..32 (no redundant category header on bottom screen!)
+    constexpr float listTop = 32.0f;
     constexpr float listBot = Renderer::kBotH - 40.0f;
     float viewH = listBot - listTop;
 
     std::vector<float> itemY;
     std::vector<float> itemH;
+    itemY.reserve(homePosts_.size());
+    itemH.reserve(homePosts_.size());
     float totalH = 6.0f;
     for (const auto& p : homePosts_) {
         float h = M3EComponents::measurePostCardHeight(renderer_, p, Renderer::kBotW - 16.0f, true);
@@ -43,27 +56,29 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
     if (!homeCursor_.empty()) totalH += 36.0f;
     homeScroll_.setBounds(totalH, viewH);
 
-    // Top bar actions: refresh button on right
-    if (in.tapped && in.tapY < 34.0f && in.tapX > Renderer::kBotW - 38.0f) {
-        touchRipple_.trigger(in.tapX, in.tapY, 24.0f);
+    // Top-right refresh icon button in the compact chip strip
+    if (in.tapped && in.tapY < listTop && in.tapX > Renderer::kBotW - 34.0f) {
+        touchRipple_.trigger(in.tapX, in.tapY, 22.0f);
         fetchHomeFeed(false);
         return;
     }
 
-    // Pinned feed chips row (y: 35..61)
-    if (in.tapped && in.tapY >= 35.0f && in.tapY < 62.0f) {
-        float cx = 8.0f;
+    // Pinned feed chips row (y: 0..31)
+    if (in.tapped && in.tapY < listTop) {
+        float cx = 6.0f;
         for (size_t i = 0; i < homeFeeds_.size(); ++i) {
-            float cw = std::max(58.0f, renderer_.measureText(homeFeeds_[i].label, M3ETheme::typography().labelSmall) + 18.0f);
-            Rect r{cx, 38.0f, cw, 22.0f};
+            float cw = std::max(54.0f, renderer_.measureText(homeFeeds_[i].label, M3ETheme::typography().labelSmall) + 16.0f);
+            if (cx + cw > Renderer::kBotW - 36.0f) break;
+            Rect r{cx, 4.0f, cw, 22.0f};
             if (r.contains(in.tapX, in.tapY)) {
-                touchRipple_.trigger(in.tapX, in.tapY, 28.0f);
+                touchRipple_.trigger(in.tapX, in.tapY, 26.0f);
                 activeHomeFeedIdx_ = static_cast<int>(i);
                 fetchHomeFeed(false);
                 return;
             }
             cx += cw + 5.0f;
         }
+        return;
     }
 
     // Floating Compose FAB (bottom right above navbar)
@@ -72,6 +87,21 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
         touchRipple_.trigger(in.tapX, in.tapY, 34.0f);
         openNewPostComposer();
         return;
+    }
+
+    // Left Stick (Circle Pad) smooth analog scrolling! (C-Stick is completely ignored)
+    if (std::fabs(in.cpadY) > 0.01f) {
+        homeScroll_.scrollBy(-in.cpadY * 290.0f * dt);
+        if (!homePosts_.empty()) {
+            int synced = findSelectedForScroll(itemY, itemH, homeScroll_.offset());
+            if (synced != homeSelectedIdx_) {
+                homeSelectedIdx_ = synced;
+                topShowcaseScroll_ = 0.0f;
+            }
+        }
+    }
+    if (std::fabs(in.cpadX) > 0.01f) {
+        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ + in.cpadX * 190.0f * dt));
     }
 
     // Touch drag scrolling in feed area
@@ -89,8 +119,9 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
         fetchHomeFeed(false);
     }
 
-    // D-Pad / Circle Pad selection
+    // D-Pad discrete selection
     if (!homePosts_.empty()) {
+        homeSelectedIdx_ = std::max(0, std::min(homeSelectedIdx_, static_cast<int>(homePosts_.size()) - 1));
         if (in.navDown && homeSelectedIdx_ + 1 < static_cast<int>(homePosts_.size())) {
             homeSelectedIdx_++;
             topShowcaseScroll_ = 0.0f;
@@ -101,7 +132,9 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
             homeScroll_.ensureVisible(itemY[homeSelectedIdx_], itemY[homeSelectedIdx_] + itemH[homeSelectedIdx_]);
         }
         // Auto paginate near bottom
-        if (!loading_ && !homeCursor_.empty() && homeSelectedIdx_ + 3 >= static_cast<int>(homePosts_.size())) {
+        if (!loading_ && !homeCursor_.empty() &&
+            (homeSelectedIdx_ + 3 >= static_cast<int>(homePosts_.size()) ||
+             homeScroll_.offset() + viewH >= totalH - 60.0f)) {
             fetchHomeFeed(true);
         }
     }
@@ -113,7 +146,6 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
             if (contentY >= itemY[i] && contentY <= itemY[i] + itemH[i]) {
                 touchRipple_.trigger(in.tapX, in.tapY, 44.0f);
                 if (homeSelectedIdx_ == static_cast<int>(i)) {
-                    // Second tap opens Thread (or reveals warned post)
                     if (!moderationWarningFor(homePosts_[i]).empty() && !homePosts_[i].moderationRevealed) {
                         homePosts_[i].moderationRevealed = true;
                     } else {
@@ -132,7 +164,8 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
     }
 
     // Physical button shortcuts on selected post
-    if (!homePosts_.empty() && homeSelectedIdx_ >= 0 && homeSelectedIdx_ < static_cast<int>(homePosts_.size())) {
+    if (!homePosts_.empty()) {
+        homeSelectedIdx_ = std::max(0, std::min(homeSelectedIdx_, static_cast<int>(homePosts_.size()) - 1));
         PostView& sel = homePosts_[homeSelectedIdx_];
         if (in.pressedA()) {
             if (!moderationWarningFor(sel).empty() && !sel.moderationRevealed) {
@@ -149,7 +182,8 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
 }
 
 void MoonskyApp::renderHomeTop() {
-    std::string feedName = homeFeeds_.empty() ? "Home" : homeFeeds_[activeHomeFeedIdx_].label;
+    int safeFeedIdx = homeFeeds_.empty() ? 0 : std::max(0, std::min(activeHomeFeedIdx_, static_cast<int>(homeFeeds_.size()) - 1));
+    std::string feedName = homeFeeds_.empty() ? "Home" : homeFeeds_[safeFeedIdx].label;
     M3EComponents::drawStatusBar(renderer_, theme_, "Moonsky · " + feedName,
                                  uiSession_.handle, isNew3ds_, loading_);
 
@@ -174,32 +208,40 @@ void MoonskyApp::renderHomeTop() {
     M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, post, topShowcaseScroll_,
                                        likePop_.value(), repostPop_.value(), moderationWarningFor(post));
 
-    // Bottom subtle New 3DS control hint bar
+    // Bottom subtle control hint bar (Left Stick scroll, no C-Stick)
     renderer_.drawRect(0, Renderer::kTopH - 16.0f, Renderer::kTopW, 16.0f,
                        colorScaleAlpha(theme_.surfaceContainer, 0.92f));
-    renderer_.drawText("A:Thread  Y:Like  X:Actions  L/R:Feeds  ZL/ZR:Tabs  SELECT:Post  C-Stick:Scroll",
+    renderer_.drawText("A:Thread  Y:Like  X:Actions  L/R:Feeds  ZL/ZR:Tabs  Stick:Scroll  SELECT:Post",
                        Renderer::kTopW * 0.5f, Renderer::kTopH - 13.5f, 0.30f,
                        theme_.onSurfaceVariant, false, true);
 }
 
 void MoonskyApp::renderHomeBottom() {
-    std::string title = homeFeeds_.empty() ? "Home" : homeFeeds_[activeHomeFeedIdx_].label;
-    M3EComponents::drawTopAppBar(renderer_, theme_, title, false, IconType::Refresh, true, loading_, elapsedSec_);
-
-    // Pinned Feeds expressive chip strip (y: 35..62)
-    renderer_.drawRect(0, 34.0f, Renderer::kBotW, 29.0f, theme_.surfaceContainerLowest);
-    float cx = 8.0f;
+    // Clean compact feed chip strip at very top (no category header text!)
+    renderer_.drawRect(0, 0.0f, Renderer::kBotW, 31.0f, theme_.surfaceContainerLow);
+    float cx = 6.0f;
     for (size_t i = 0; i < homeFeeds_.size(); ++i) {
-        float cw = std::max(58.0f, renderer_.measureText(homeFeeds_[i].label, M3ETheme::typography().labelSmall) + 18.0f);
-        if (cx + cw > Renderer::kBotW + 20.0f) break;
-        M3EComponents::drawChip(renderer_, theme_, Rect{cx, 37.5f, cw, 22.0f},
+        float cw = std::max(54.0f, renderer_.measureText(homeFeeds_[i].label, M3ETheme::typography().labelSmall) + 16.0f);
+        if (cx + cw > Renderer::kBotW - 36.0f) break;
+        M3EComponents::drawChip(renderer_, theme_, Rect{cx, 4.5f, cw, 22.0f},
                                 homeFeeds_[i].label, static_cast<int>(i) == activeHomeFeedIdx_);
         cx += cw + 5.0f;
     }
-    renderer_.drawRect(0, 63.0f, Renderer::kBotW, 1.0f, theme_.outlineVariant);
+
+    // Crisp circular refresh button on right edge
+    renderer_.drawCircle(Renderer::kBotW - 17.0f, 15.5f, 11.5f, theme_.primaryContainer);
+    renderer_.drawIcon(IconType::Refresh, Renderer::kBotW - 17.0f, 15.5f, 11.0f, theme_.onPrimaryContainer);
+
+    if (loading_) {
+        float prog = 0.35f + 0.35f * (0.5f + 0.5f * std::sin(elapsedSec_ * 2.2f));
+        renderer_.drawWavyProgress(0.0f, 30.5f, Renderer::kBotW, prog, elapsedSec_ * 4.5f,
+                                   theme_.surfaceContainerHighest, theme_.primary);
+    } else {
+        renderer_.drawRect(0, 31.0f, Renderer::kBotW, 1.0f, theme_.outlineVariant);
+    }
 
     // Pull-to-refresh expressive morphing loader indicator
-    constexpr float listTop = 64.0f;
+    constexpr float listTop = 32.0f;
     constexpr float listBot = Renderer::kBotH - 40.0f;
     renderer_.pushClip(0, listTop, Renderer::kBotW, listBot - listTop);
 
@@ -245,31 +287,47 @@ void MoonskyApp::updateThread(float dt, const InputState& in) {
         openThread(threadUri_);
         return;
     }
-    if (std::fabs(in.cstickY) > 0.1f) {
-        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ - in.cstickY * 180.0f * dt));
-    }
 
     constexpr float listTop = 36.0f;
     constexpr float listBot = Renderer::kBotH - 36.0f;
     std::vector<float> itemY, itemH;
+    itemY.reserve(threadItems_.size());
+    itemH.reserve(threadItems_.size());
     float totalH = 6.0f;
     for (const auto& ti : threadItems_) {
+        int indent = ti.depth > 0 ? std::min(ti.depth, 3) : 0;
         float h = (ti.notFound || ti.blocked)
                       ? 30.0f
-                      : M3EComponents::measurePostCardHeight(renderer_, ti.post, Renderer::kBotW - 16.0f, true);
+                      : M3EComponents::measurePostCardHeight(renderer_, ti.post, Renderer::kBotW - 16.0f - indent * 10.0f, true);
         itemY.push_back(totalH);
         itemH.push_back(h);
         totalH += h + 6.0f;
     }
     threadScroll_.setBounds(totalH, listBot - listTop);
 
+    // Left Stick smooth scrolling
+    if (std::fabs(in.cpadY) > 0.01f) {
+        threadScroll_.scrollBy(-in.cpadY * 290.0f * dt);
+        if (!threadItems_.empty()) {
+            int synced = findSelectedForScroll(itemY, itemH, threadScroll_.offset());
+            if (synced != threadSelectedIdx_) {
+                threadSelectedIdx_ = synced;
+                topShowcaseScroll_ = 0.0f;
+            }
+        }
+    }
+    if (std::fabs(in.cpadX) > 0.01f) {
+        topShowcaseScroll_ = std::max(0.0f, std::min(160.0f, topShowcaseScroll_ + in.cpadX * 190.0f * dt));
+    }
+
     // Bottom quick Reply / Actions bar
     if (in.tapped && in.tapY >= listBot) {
         if (!threadItems_.empty()) {
-            const auto& sel = threadItems_[std::min<int>(threadSelectedIdx_, threadItems_.size() - 1)];
+            int safeIdx = std::max(0, std::min(threadSelectedIdx_, static_cast<int>(threadItems_.size()) - 1));
+            const auto& sel = threadItems_[safeIdx];
             if (!sel.notFound && !sel.blocked) {
                 if (in.tapX < 185.0f) openReplyComposer(sel.post);
-                else if (in.tapX < 252.0f) toggleLike(threadItems_[threadSelectedIdx_].post);
+                else if (in.tapX < 252.0f) toggleLike(threadItems_[safeIdx].post);
                 else openPostActions(sel.post);
             }
         }
@@ -282,6 +340,7 @@ void MoonskyApp::updateThread(float dt, const InputState& in) {
     threadScroll_.update(dt);
 
     if (!threadItems_.empty()) {
+        threadSelectedIdx_ = std::max(0, std::min(threadSelectedIdx_, static_cast<int>(threadItems_.size()) - 1));
         if (in.navDown && threadSelectedIdx_ + 1 < static_cast<int>(threadItems_.size())) {
             threadSelectedIdx_++;
             topShowcaseScroll_ = 0.0f;
@@ -330,7 +389,7 @@ void MoonskyApp::renderThreadTop() {
     M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, ti.post, topShowcaseScroll_,
                                        likePop_.value(), repostPop_.value(), moderationWarningFor(ti.post));
     renderer_.drawRect(0, Renderer::kTopH - 16.0f, Renderer::kTopW, 16.0f, colorScaleAlpha(theme_.surfaceContainer, 0.92f));
-    renderer_.drawText("A:Reply  Y:Like  X:More Actions  B:Back  C-Stick:Scroll",
+    renderer_.drawText("A:Reply  Y:Like  X:Actions/Video  B:Back  Stick:Scroll",
                        Renderer::kTopW * 0.5f, Renderer::kTopH - 13.5f, 0.31f, theme_.onSurfaceVariant, false, true);
 }
 
@@ -399,12 +458,21 @@ void MoonskyApp::updateBookmarks(float dt, const InputState& in) {
         totalH += h + 6.0f;
     }
     bookmarksScroll_.setBounds(totalH, listBot - listTop);
+
+    if (std::fabs(in.cpadY) > 0.01f) {
+        bookmarksScroll_.scrollBy(-in.cpadY * 290.0f * dt);
+        if (!bookmarks_.empty()) {
+            bookmarksSelectedIdx_ = findSelectedForScroll(itemY, itemH, bookmarksScroll_.offset());
+        }
+    }
+
     if (in.touchDown && in.touchY >= listTop) bookmarksScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && bookmarksScroll_.isDragging()) bookmarksScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && bookmarksScroll_.isDragging()) bookmarksScroll_.endDrag();
     bookmarksScroll_.update(dt);
 
     if (!bookmarks_.empty()) {
+        bookmarksSelectedIdx_ = std::max(0, std::min(bookmarksSelectedIdx_, static_cast<int>(bookmarks_.size()) - 1));
         if (in.navDown && bookmarksSelectedIdx_ + 1 < static_cast<int>(bookmarks_.size())) {
             bookmarksSelectedIdx_++;
             bookmarksScroll_.ensureVisible(itemY[bookmarksSelectedIdx_], itemY[bookmarksSelectedIdx_] + itemH[bookmarksSelectedIdx_]);
@@ -436,7 +504,7 @@ void MoonskyApp::renderBookmarksTop() {
                            M3ETheme::typography().titleLarge, theme_.onSurface, true, true);
         return;
     }
-    int idx = std::min<int>(bookmarksSelectedIdx_, bookmarks_.size() - 1);
+    int idx = std::max(0, std::min<int>(bookmarksSelectedIdx_, static_cast<int>(bookmarks_.size()) - 1));
     M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, bookmarks_[idx],
                                        topShowcaseScroll_, likePop_.value(), repostPop_.value(), "");
 }
@@ -490,14 +558,27 @@ void MoonskyApp::updateLists(float dt, const InputState& in) {
     }
 
     listsScroll_.setBounds(myLists_.size() * 54.0f + 16.0f, Renderer::kBotH - 36.0f);
+    if (std::fabs(in.cpadY) > 0.01f) {
+        listsScroll_.scrollBy(-in.cpadY * 260.0f * dt);
+        if (!myLists_.empty()) {
+            int idx = static_cast<int>((listsScroll_.offset() + 20.0f) / 54.0f);
+            listsSelectedIdx_ = std::max(0, std::min(idx, static_cast<int>(myLists_.size()) - 1));
+        }
+    }
     if (in.touchDown && in.touchY >= 36.0f) listsScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && listsScroll_.isDragging()) listsScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && listsScroll_.isDragging()) listsScroll_.endDrag();
     listsScroll_.update(dt);
 
     if (!myLists_.empty()) {
-        if (in.navDown && listsSelectedIdx_ + 1 < static_cast<int>(myLists_.size())) listsSelectedIdx_++;
-        else if (in.navUp && listsSelectedIdx_ > 0) listsSelectedIdx_--;
+        listsSelectedIdx_ = std::max(0, std::min(listsSelectedIdx_, static_cast<int>(myLists_.size()) - 1));
+        if (in.navDown && listsSelectedIdx_ + 1 < static_cast<int>(myLists_.size())) {
+            listsSelectedIdx_++;
+            listsScroll_.ensureVisible(listsSelectedIdx_ * 54.0f, (listsSelectedIdx_ + 1) * 54.0f);
+        } else if (in.navUp && listsSelectedIdx_ > 0) {
+            listsSelectedIdx_--;
+            listsScroll_.ensureVisible(listsSelectedIdx_ * 54.0f, (listsSelectedIdx_ + 1) * 54.0f);
+        }
         if (in.pressedA()) openListDetail(myLists_[listsSelectedIdx_]);
         if (in.tapped && in.tapY >= 36.0f) {
             int idx = static_cast<int>((in.tapY - 40.0f + listsScroll_.offset()) / 54.0f);
@@ -520,7 +601,7 @@ void MoonskyApp::renderListsTop() {
                            theme_.onSurfaceVariant, false, true);
         return;
     }
-    const auto& gl = myLists_[std::min<int>(listsSelectedIdx_, myLists_.size() - 1)];
+    const auto& gl = myLists_[std::max(0, std::min<int>(listsSelectedIdx_, static_cast<int>(myLists_.size()) - 1))];
     renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 186.0f, M3ETheme::shapes().extraLarge, theme_.surfaceContainerLow);
     renderer_.drawIcon(IconType::List, 38.0f, 62.0f, 22.0f, theme_.primary);
     renderer_.drawTextTruncated(gl.name, 58.0f, 50.0f, 310.0f, M3ETheme::typography().headline, theme_.onSurface, true);
@@ -540,12 +621,14 @@ void MoonskyApp::renderListsBottom() {
     float y = 42.0f - listsScroll_.offset();
     for (size_t i = 0; i < myLists_.size(); ++i) {
         bool sel = static_cast<int>(i) == listsSelectedIdx_;
-        renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 48.0f, 14.0f,
-                                  sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
-        if (sel) renderer_.drawRoundedRectOutline(8.0f, y, Renderer::kBotW - 16.0f, 48.0f, 14.0f, 1.6f, theme_.primary);
-        renderer_.drawIcon(IconType::List, 24.0f, y + 24.0f, 14.0f, theme_.primary);
-        renderer_.drawTextTruncated(myLists_[i].name, 40.0f, y + 8.0f, 250.0f, M3ETheme::typography().titleMedium, theme_.onSurface, true);
-        renderer_.drawTextTruncated(myLists_[i].description, 40.0f, y + 24.0f, 250.0f, M3ETheme::typography().labelSmall, theme_.onSurfaceVariant);
+        if (y + 50.0f >= 36.0f && y <= Renderer::kBotH) {
+            renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 48.0f, 14.0f,
+                                      sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
+            if (sel) renderer_.drawRoundedRectOutline(8.0f, y, Renderer::kBotW - 16.0f, 48.0f, 14.0f, 1.6f, theme_.primary);
+            renderer_.drawIcon(IconType::List, 24.0f, y + 24.0f, 14.0f, theme_.primary);
+            renderer_.drawTextTruncated(myLists_[i].name, 40.0f, y + 8.0f, 250.0f, M3ETheme::typography().titleMedium, theme_.onSurface, true);
+            renderer_.drawTextTruncated(myLists_[i].description, 40.0f, y + 24.0f, 250.0f, M3ETheme::typography().labelSmall, theme_.onSurfaceVariant);
+        }
         y += 54.0f;
     }
     renderer_.popClip();
@@ -562,10 +645,9 @@ void MoonskyApp::updateListDetail(float dt, const InputState& in) {
         listDetailScroll_.scrollTo(0.0f, true);
     }
     if (in.tapped && in.tapY >= 36.0f && in.tapY < 62.0f) {
-        if (in.tapX < 110.0f) { listDetailTab_ = 0; listDetailSel_ = 0; }
-        else if (in.tapX < 215.0f) { listDetailTab_ = 1; listDetailSel_ = 0; }
+        if (in.tapX < 110.0f) { listDetailTab_ = 0; listDetailSel_ = 0; listDetailScroll_.scrollTo(0.0f, true); }
+        else if (in.tapX < 215.0f) { listDetailTab_ = 1; listDetailSel_ = 0; listDetailScroll_.scrollTo(0.0f, true); }
         else {
-            // Pin / Mute toggle
             std::string uri = activeList_.uri;
             bool muted = activeList_.viewerMuted;
             worker_.enqueue([this, uri, muted]() {
@@ -582,27 +664,75 @@ void MoonskyApp::updateListDetail(float dt, const InputState& in) {
         return;
     }
 
-    size_t count = (listDetailTab_ == 0) ? listDetailPosts_.size() : listDetailMembers_.size();
-    if (in.navDown && listDetailSel_ + 1 < static_cast<int>(count)) listDetailSel_++;
-    else if (in.navUp && listDetailSel_ > 0) listDetailSel_--;
-
-    if (in.pressedA() && count > 0) {
-        if (listDetailTab_ == 0) openThread(listDetailPosts_[listDetailSel_].uri);
-        else {
-            pushScreen(AppScreen::UserProfile);
-            fetchProfile(listDetailMembers_[listDetailSel_].did, false);
+    constexpr float listTop = 64.0f;
+    float viewH = Renderer::kBotH - listTop;
+    std::vector<float> itemY, itemH;
+    float totalH = 4.0f;
+    if (listDetailTab_ == 0) {
+        for (const auto& p : listDetailPosts_) {
+            float h = M3EComponents::measurePostCardHeight(renderer_, p, Renderer::kBotW - 16.0f, true);
+            itemY.push_back(totalH);
+            itemH.push_back(h);
+            totalH += h + 6.0f;
+        }
+    } else {
+        for (size_t i = 0; i < listDetailMembers_.size(); ++i) {
+            itemY.push_back(totalH);
+            itemH.push_back(40.0f);
+            totalH += 45.0f;
         }
     }
+    listDetailScroll_.setBounds(totalH + 8.0f, viewH);
+
+    if (std::fabs(in.cpadY) > 0.01f) {
+        listDetailScroll_.scrollBy(-in.cpadY * 280.0f * dt);
+        if (!itemY.empty()) listDetailSel_ = findSelectedForScroll(itemY, itemH, listDetailScroll_.offset());
+    }
+    if (in.touchDown && in.touchY >= listTop) listDetailScroll_.beginDrag(in.touchY);
+    else if (in.touchHeld && listDetailScroll_.isDragging()) listDetailScroll_.updateDrag(in.touchY, dt);
+    else if (in.touchUp && listDetailScroll_.isDragging()) listDetailScroll_.endDrag();
     listDetailScroll_.update(dt);
+
+    size_t count = itemY.size();
+    if (count > 0) {
+        listDetailSel_ = std::max(0, std::min(listDetailSel_, static_cast<int>(count) - 1));
+        if (in.navDown && listDetailSel_ + 1 < static_cast<int>(count)) {
+            listDetailSel_++;
+            listDetailScroll_.ensureVisible(itemY[listDetailSel_], itemY[listDetailSel_] + itemH[listDetailSel_]);
+        } else if (in.navUp && listDetailSel_ > 0) {
+            listDetailSel_--;
+            listDetailScroll_.ensureVisible(itemY[listDetailSel_], itemY[listDetailSel_] + itemH[listDetailSel_]);
+        }
+
+        int actIdx = -1;
+        if (in.pressedA()) actIdx = listDetailSel_;
+        if (in.tapped && in.tapY >= listTop) {
+            float cy = in.tapY - listTop + listDetailScroll_.offset();
+            for (size_t i = 0; i < count; ++i) {
+                if (cy >= itemY[i] && cy <= itemY[i] + itemH[i]) {
+                    if (listDetailSel_ == static_cast<int>(i)) actIdx = static_cast<int>(i);
+                    else listDetailSel_ = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (actIdx >= 0) {
+            if (listDetailTab_ == 0) openThread(listDetailPosts_[actIdx].uri);
+            else {
+                pushScreen(AppScreen::UserProfile);
+                fetchProfile(listDetailMembers_[actIdx].did, false);
+            }
+        }
+    }
 }
 
 void MoonskyApp::renderListDetailTop() {
     M3EComponents::drawStatusBar(renderer_, theme_, "List: " + activeList_.name, uiSession_.handle, isNew3ds_, loading_);
     if (listDetailTab_ == 0 && !listDetailPosts_.empty()) {
-        int idx = std::min<int>(listDetailSel_, listDetailPosts_.size() - 1);
+        int idx = std::max(0, std::min<int>(listDetailSel_, static_cast<int>(listDetailPosts_.size()) - 1));
         M3EComponents::drawTopPostShowcase(renderer_, imageCache_, theme_, listDetailPosts_[idx], 0.0f, 1.0f, 1.0f, "");
     } else if (listDetailTab_ == 1 && !listDetailMembers_.empty()) {
-        const auto& a = listDetailMembers_[std::min<int>(listDetailSel_, listDetailMembers_.size() - 1)];
+        const auto& a = listDetailMembers_[std::max(0, std::min<int>(listDetailSel_, static_cast<int>(listDetailMembers_.size()) - 1))];
         renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 170.0f, 20.0f, theme_.surfaceContainerLow);
         M3EComponents::drawAvatar(renderer_, imageCache_, theme_, a.avatar, a.bestName(), 30.0f, 50.0f, 44.0f, true);
         renderer_.drawTextTruncated(a.bestName(), 86.0f, 52.0f, 280.0f, M3ETheme::typography().headline, theme_.onSurface, true);
@@ -622,23 +752,29 @@ void MoonskyApp::renderListDetailBottom() {
                             activeList_.viewerMuted ? "Unmute" : "Mute List", activeList_.viewerMuted);
 
     renderer_.pushClip(0, 64.0f, Renderer::kBotW, Renderer::kBotH - 64.0f);
-    float y = 68.0f;
+    float y = 68.0f - listDetailScroll_.offset();
     if (listDetailTab_ == 0) {
-        for (size_t i = 0; i < listDetailPosts_.size() && y < Renderer::kBotH; ++i) {
-            y += M3EComponents::drawPostCard(renderer_, imageCache_, theme_, listDetailPosts_[i],
-                                             8.0f, y, Renderer::kBotW - 16.0f, static_cast<int>(i) == listDetailSel_) + 6.0f;
+        for (size_t i = 0; i < listDetailPosts_.size(); ++i) {
+            float h = M3EComponents::measurePostCardHeight(renderer_, listDetailPosts_[i], Renderer::kBotW - 16.0f, true);
+            if (y + h >= 58.0f && y <= Renderer::kBotH + 10.0f) {
+                M3EComponents::drawPostCard(renderer_, imageCache_, theme_, listDetailPosts_[i],
+                                            8.0f, y, Renderer::kBotW - 16.0f, static_cast<int>(i) == listDetailSel_);
+            }
+            y += h + 6.0f;
         }
     } else {
-        for (size_t i = 0; i < listDetailMembers_.size() && y < Renderer::kBotH; ++i) {
+        for (size_t i = 0; i < listDetailMembers_.size(); ++i) {
             bool sel = static_cast<int>(i) == listDetailSel_;
-            renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 40.0f, 12.0f,
-                                      sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
-            M3EComponents::drawAvatar(renderer_, imageCache_, theme_, listDetailMembers_[i].avatar,
-                                      listDetailMembers_[i].bestName(), 16.0f, y + 6.0f, 28.0f);
-            renderer_.drawTextTruncated(listDetailMembers_[i].bestName(), 52.0f, y + 6.0f, 240.0f,
-                                        M3ETheme::typography().titleMedium, theme_.onSurface, true);
-            renderer_.drawTextTruncated("@" + listDetailMembers_[i].handle, 52.0f, y + 20.0f, 240.0f,
-                                        0.33f, theme_.onSurfaceVariant);
+            if (y + 42.0f >= 60.0f && y <= Renderer::kBotH) {
+                renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 40.0f, 12.0f,
+                                          sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
+                M3EComponents::drawAvatar(renderer_, imageCache_, theme_, listDetailMembers_[i].avatar,
+                                          listDetailMembers_[i].bestName(), 16.0f, y + 6.0f, 28.0f);
+                renderer_.drawTextTruncated(listDetailMembers_[i].bestName(), 52.0f, y + 6.0f, 240.0f,
+                                            M3ETheme::typography().titleMedium, theme_.onSurface, true);
+                renderer_.drawTextTruncated("@" + listDetailMembers_[i].handle, 52.0f, y + 20.0f, 240.0f,
+                                            0.33f, theme_.onSurfaceVariant);
+            }
             y += 45.0f;
         }
     }
@@ -671,15 +807,42 @@ void MoonskyApp::updateStarterPack(float dt, const InputState& in) {
         });
         return;
     }
+
+    starterPackScroll_.setBounds(activeStarterPack_.sampleMembers.size() * 42.0f + 12.0f, Renderer::kBotH - 68.0f);
+    if (std::fabs(in.cpadY) > 0.01f) {
+        starterPackScroll_.scrollBy(-in.cpadY * 260.0f * dt);
+        if (!activeStarterPack_.sampleMembers.empty()) {
+            int idx = static_cast<int>((starterPackScroll_.offset() + 16.0f) / 42.0f);
+            starterPackSel_ = std::max(0, std::min(idx, static_cast<int>(activeStarterPack_.sampleMembers.size()) - 1));
+        }
+    }
+    if (in.touchDown && in.touchY >= 68.0f) starterPackScroll_.beginDrag(in.touchY);
+    else if (in.touchHeld && starterPackScroll_.isDragging()) starterPackScroll_.updateDrag(in.touchY, dt);
+    else if (in.touchUp && starterPackScroll_.isDragging()) starterPackScroll_.endDrag();
+    starterPackScroll_.update(dt);
+
     if (!activeStarterPack_.sampleMembers.empty()) {
-        if (in.navDown && starterPackSel_ + 1 < static_cast<int>(activeStarterPack_.sampleMembers.size())) starterPackSel_++;
-        else if (in.navUp && starterPackSel_ > 0) starterPackSel_--;
+        starterPackSel_ = std::max(0, std::min(starterPackSel_, static_cast<int>(activeStarterPack_.sampleMembers.size()) - 1));
+        if (in.navDown && starterPackSel_ + 1 < static_cast<int>(activeStarterPack_.sampleMembers.size())) {
+            starterPackSel_++;
+            starterPackScroll_.ensureVisible(starterPackSel_ * 42.0f, (starterPackSel_ + 1) * 42.0f);
+        } else if (in.navUp && starterPackSel_ > 0) {
+            starterPackSel_--;
+            starterPackScroll_.ensureVisible(starterPackSel_ * 42.0f, (starterPackSel_ + 1) * 42.0f);
+        }
         if (in.pressedA()) {
             pushScreen(AppScreen::UserProfile);
             fetchProfile(activeStarterPack_.sampleMembers[starterPackSel_].did, false);
         }
+        if (in.tapped && in.tapY >= 68.0f) {
+            int idx = static_cast<int>((in.tapY - 72.0f + starterPackScroll_.offset()) / 42.0f);
+            if (idx >= 0 && idx < static_cast<int>(activeStarterPack_.sampleMembers.size())) {
+                starterPackSel_ = idx;
+                pushScreen(AppScreen::UserProfile);
+                fetchProfile(activeStarterPack_.sampleMembers[idx].did, false);
+            }
+        }
     }
-    starterPackScroll_.update(dt);
 }
 
 void MoonskyApp::renderStarterPackTop() {
@@ -699,15 +862,17 @@ void MoonskyApp::renderStarterPackBottom() {
     M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f, Renderer::kBotW - 20.0f, 26.0f},
                               "Follow All Members", ButtonStyle::Filled, false, true, IconType::Plus);
     renderer_.pushClip(0, 68.0f, Renderer::kBotW, Renderer::kBotH - 68.0f);
-    float y = 72.0f;
-    for (size_t i = 0; i < activeStarterPack_.sampleMembers.size() && y < Renderer::kBotH; ++i) {
+    float y = 72.0f - starterPackScroll_.offset();
+    for (size_t i = 0; i < activeStarterPack_.sampleMembers.size(); ++i) {
         const auto& m = activeStarterPack_.sampleMembers[i];
         bool sel = static_cast<int>(i) == starterPackSel_;
-        renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 38.0f, 12.0f,
-                                  sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
-        M3EComponents::drawAvatar(renderer_, imageCache_, theme_, m.avatar, m.bestName(), 16.0f, y + 5.0f, 28.0f);
-        renderer_.drawTextTruncated(m.bestName(), 52.0f, y + 6.0f, 240.0f, M3ETheme::typography().titleMedium, theme_.onSurface, true);
-        renderer_.drawTextTruncated("@" + m.handle, 52.0f, y + 20.0f, 240.0f, 0.33f, theme_.onSurfaceVariant);
+        if (y + 40.0f >= 68.0f && y <= Renderer::kBotH) {
+            renderer_.drawRoundedRect(8.0f, y, Renderer::kBotW - 16.0f, 38.0f, 12.0f,
+                                      sel ? theme_.surfaceContainerHighest : theme_.surfaceContainerLow);
+            M3EComponents::drawAvatar(renderer_, imageCache_, theme_, m.avatar, m.bestName(), 16.0f, y + 5.0f, 28.0f);
+            renderer_.drawTextTruncated(m.bestName(), 52.0f, y + 6.0f, 240.0f, M3ETheme::typography().titleMedium, theme_.onSurface, true);
+            renderer_.drawTextTruncated("@" + m.handle, 52.0f, y + 20.0f, 240.0f, 0.33f, theme_.onSurfaceVariant);
+        }
         y += 42.0f;
     }
     renderer_.popClip();
@@ -753,8 +918,19 @@ void MoonskyApp::updatePostActions(float dt, const InputState& in) {
         case 3: openQuoteComposer(post); break;
         case 4: toggleBookmark(post); break;
         case 5:
-            if (!post.images.empty()) openMediaLightbox(post.images, 0);
-            else snackbar_.show("This post has no photos");
+            if (post.video.present) {
+                openVideoPlayer(post.video);
+            } else if (!post.images.empty()) {
+                openMediaLightbox(post.images, 0);
+            } else if (post.external.present && post.external.isGif) {
+                EmbedImage gifImg;
+                gifImg.thumbUrl = post.external.thumbUrl;
+                gifImg.fullsizeUrl = post.external.uri;
+                gifImg.alt = post.external.title;
+                openMediaLightbox({gifImg}, 0);
+            } else {
+                snackbar_.show("This post has no photos or video");
+            }
             break;
         case 6:
             pushScreen(AppScreen::UserProfile);
@@ -827,13 +1003,26 @@ void MoonskyApp::renderPostActionsBottom() {
 
     bool isOwn = (actionTargetPost_.author.did == uiSession_.did);
     struct ActItem { std::string label; IconType icon; ButtonStyle style; };
+    std::string mediaLabel = "View Photos (" + std::to_string(actionTargetPost_.images.size()) + ")";
+    IconType mediaIcon = IconType::Image;
+    ButtonStyle mediaStyle = !actionTargetPost_.images.empty() ? ButtonStyle::Tonal : ButtonStyle::Outlined;
+    if (actionTargetPost_.video.present) {
+        mediaLabel = actionTargetPost_.video.isGif ? "Play GIF" : "Play Video";
+        mediaIcon = IconType::Play;
+        mediaStyle = ButtonStyle::Filled;
+    } else if (actionTargetPost_.external.present && actionTargetPost_.external.isGif) {
+        mediaLabel = "View GIF";
+        mediaIcon = IconType::Image;
+        mediaStyle = ButtonStyle::Tonal;
+    }
+
     std::vector<ActItem> items = {
         {actionTargetPost_.isLiked() ? "Unlike" : "Like", IconType::HeartFilled, ButtonStyle::Tonal},
         {actionTargetPost_.isReposted() ? "Unrepost" : "Repost", IconType::Repost, ButtonStyle::Tonal},
         {"Reply", IconType::Reply, ButtonStyle::Filled},
         {"Quote Post", IconType::Quote, ButtonStyle::Tonal},
         {actionTargetPost_.viewerBookmarked ? "Unbookmark" : "Bookmark", IconType::BookmarkFilled, ButtonStyle::Outlined},
-        {"View Photos (" + std::to_string(actionTargetPost_.images.size()) + ")", IconType::Image, ButtonStyle::Outlined},
+        {mediaLabel, mediaIcon, mediaStyle},
         {"Author Profile", IconType::Profile, ButtonStyle::Outlined},
         {"Liked By", IconType::Heart, ButtonStyle::Outlined},
         {"Reposted By", IconType::Repost, ButtonStyle::Outlined},
@@ -857,7 +1046,7 @@ void MoonskyApp::renderPostActionsBottom() {
 }
 
 // =========================================================================
-// FULLSCREEN MEDIA LIGHTBOX (512px GPU ZOOM/PAN + ALT TEXT + SAVE TO SD)
+// FULLSCREEN MEDIA LIGHTBOX (512px GPU ZOOM/PAN + ANIMATED GIF + SAVE TO SD)
 // =========================================================================
 
 void MoonskyApp::updateMediaLightbox(float dt, const InputState& in) {
@@ -867,7 +1056,7 @@ void MoonskyApp::updateMediaLightbox(float dt, const InputState& in) {
     }
     if (lightboxImages_.empty()) return;
 
-    // Multi-photo switching (Left / Right)
+    // Multi-photo switching (Left / Right D-Pad)
     if (in.pressedLeft() && lightboxIdx_ > 0) {
         lightboxIdx_--;
         lightboxZoom_ = 1.0f;
@@ -885,18 +1074,16 @@ void MoonskyApp::updateMediaLightbox(float dt, const InputState& in) {
         if (lightboxZoom_ <= 1.01f) lightboxPanX_ = lightboxPanY_ = 0.0f;
     }
 
-    // Pan with Circle Pad or New 3DS C-Stick!
-    float px = std::fabs(in.cpadX) > std::fabs(in.cstickX) ? in.cpadX : in.cstickX;
-    float py = std::fabs(in.cpadY) > std::fabs(in.cstickY) ? in.cpadY : in.cstickY;
+    // Pan with Left Stick (Circle Pad) only! (C-Stick ignored)
     if (lightboxZoom_ > 1.01f) {
-        lightboxPanX_ = std::max(-180.0f, std::min(180.0f, lightboxPanX_ - px * 220.0f * dt));
-        lightboxPanY_ = std::max(-120.0f, std::min(120.0f, lightboxPanY_ + py * 220.0f * dt));
+        lightboxPanX_ = std::max(-180.0f, std::min(180.0f, lightboxPanX_ - in.cpadX * 220.0f * dt));
+        lightboxPanY_ = std::max(-120.0f, std::min(120.0f, lightboxPanY_ + in.cpadY * 220.0f * dt));
     }
 
     // Bottom buttons: Prev, Next, Zoom+, Save to SD
     if (in.tapped && in.tapY >= 192.0f && in.tapY <= 230.0f) {
-        if (in.tapX < 75.0f && lightboxIdx_ > 0) { lightboxIdx_--; lightboxZoom_ = 1.0f; }
-        else if (in.tapX < 150.0f && lightboxIdx_ + 1 < static_cast<int>(lightboxImages_.size())) { lightboxIdx_++; lightboxZoom_ = 1.0f; }
+        if (in.tapX < 75.0f && lightboxIdx_ > 0) { lightboxIdx_--; lightboxZoom_ = 1.0f; lightboxPanX_ = lightboxPanY_ = 0.0f; }
+        else if (in.tapX < 150.0f && lightboxIdx_ + 1 < static_cast<int>(lightboxImages_.size())) { lightboxIdx_++; lightboxZoom_ = 1.0f; lightboxPanX_ = lightboxPanY_ = 0.0f; }
         else if (in.tapX < 225.0f) {
             lightboxZoom_ = (lightboxZoom_ >= 2.5f) ? 1.0f : lightboxZoom_ + 0.5f;
             if (lightboxZoom_ <= 1.01f) lightboxPanX_ = lightboxPanY_ = 0.0f;
@@ -924,7 +1111,7 @@ void MoonskyApp::renderMediaLightboxTop() {
     std::string url = im.fullsizeUrl.empty() ? im.thumbUrl : im.fullsizeUrl;
     CachedImage* ci = imageCache_.getOrRequest(url, 512, false);
 #ifdef __3DS__
-    if (ci && ci->ready) {
+    if (ci && ci->ready && !ci->frames.empty()) {
         float srcAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);
         float dstAspect = Renderer::kTopW / Renderer::kTopH;
         float dw = Renderer::kTopW, dh = Renderer::kTopH;
@@ -934,7 +1121,7 @@ void MoonskyApp::renderMediaLightboxTop() {
         dh *= lightboxZoom_;
         float x = (Renderer::kTopW - dw) * 0.5f + lightboxPanX_;
         float y = (Renderer::kTopH - dh) * 0.5f + lightboxPanY_;
-        renderer_.drawTexture(ci->image, x, y, dw, dh, ci->fadeAlpha);
+        renderer_.drawTexture(ci->currentImage(), x, y, dw, dh, ci->fadeAlpha);
     } else {
         renderer_.drawMorphingLoader(Renderer::kTopW * 0.5f, Renderer::kTopH * 0.5f, 18.0f, loader_, theme_.primary);
     }
@@ -966,6 +1153,113 @@ void MoonskyApp::renderMediaLightboxBottom() {
     M3EComponents::drawButton(renderer_, theme_, Rect{152.0f, 196.0f, 72.0f, 30.0f}, zoomLbl, ButtonStyle::Tonal);
     M3EComponents::drawButton(renderer_, theme_, Rect{228.0f, 196.0f, 84.0f, 30.0f}, "Save SD", ButtonStyle::Filled,
                               false, true, IconType::Download);
+}
+
+// =========================================================================
+// NEW 3DS HARDWARE H.264 VIDEO & BLUESKY GIF-VIDEO PLAYER (mvd:STD)
+// =========================================================================
+
+void MoonskyApp::updateVideoPlayer(float dt, const InputState& in) {
+    (void)dt;
+    if (in.pressedB() || (in.tapped && in.tapY < 34.0f && in.tapX < 38.0f)) {
+        popScreen();
+        return;
+    }
+    if (in.pressedA()) {
+        if (videoPlayer_.progress() >= 0.99f) videoPlayer_.restart();
+        else videoPlayer_.togglePause();
+    } else if (in.pressedY()) {
+        videoPlayer_.restart();
+    }
+
+    if (in.tapped && in.tapY >= 178.0f && in.tapY <= 228.0f) {
+        if (in.tapX < 180.0f) {
+            if (videoPlayer_.progress() >= 0.99f) videoPlayer_.restart();
+            else videoPlayer_.togglePause();
+        } else {
+            videoPlayer_.restart();
+        }
+    }
+}
+
+void MoonskyApp::renderVideoPlayerTop() {
+    renderer_.drawRect(0, 0, Renderer::kTopW, Renderer::kTopH, rgbHex(0x040912));
+
+#ifdef __3DS__
+    if (videoPlayer_.hasFrame()) {
+        float srcAspect = static_cast<float>(videoPlayer_.frameWidth()) / std::max(1, videoPlayer_.frameHeight());
+        float dstAspect = Renderer::kTopW / Renderer::kTopH;
+        float dw = Renderer::kTopW, dh = Renderer::kTopH;
+        if (srcAspect > dstAspect) dh = Renderer::kTopW / srcAspect;
+        else dw = Renderer::kTopH * srcAspect;
+        renderer_.drawTexture(videoPlayer_.frameImage(),
+                              (Renderer::kTopW - dw) * 0.5f,
+                              (Renderer::kTopH - dh) * 0.5f,
+                              dw, dh, 1.0f);
+    } else {
+        // Show video thumbnail while HLS stream buffers
+        CachedImage* thumb = imageCache_.getOrRequest(videoPlayer_.video().thumbnailUrl, 256, false);
+        if (thumb && thumb->ready && !thumb->frames.empty()) {
+            float srcAspect = static_cast<float>(thumb->origW) / std::max(1, thumb->origH);
+            float dstAspect = Renderer::kTopW / Renderer::kTopH;
+            float dw = Renderer::kTopW, dh = Renderer::kTopH;
+            if (srcAspect > dstAspect) dh = Renderer::kTopW / srcAspect;
+            else dw = Renderer::kTopH * srcAspect;
+            renderer_.drawTexture(thumb->currentImage(),
+                                  (Renderer::kTopW - dw) * 0.5f,
+                                  (Renderer::kTopH - dh) * 0.5f,
+                                  dw, dh, 0.55f);
+        }
+    }
+#endif
+
+    if (videoPlayer_.isBuffering()) {
+        renderer_.drawCircle(Renderer::kTopW * 0.5f, Renderer::kTopH * 0.5f, 22.0f, rgba32(0, 12, 28, 195));
+        renderer_.drawMorphingLoader(Renderer::kTopW * 0.5f, Renderer::kTopH * 0.5f, 12.0f, loader_, theme_.primary);
+    } else if (videoPlayer_.isPaused()) {
+        renderer_.drawCircle(Renderer::kTopW * 0.5f, Renderer::kTopH * 0.5f, 22.0f, rgba32(0, 12, 28, 195));
+        renderer_.drawIcon(IconType::Pause, Renderer::kTopW * 0.5f, Renderer::kTopH * 0.5f, 16.0f, rgbHex(0xFFFFFF));
+    }
+
+    // Subtle floating status pill
+    std::string st = videoPlayer_.statusText();
+    if (!st.empty()) {
+        float pw = std::min(280.0f, renderer_.measureText(st, 0.33f) + 18.0f);
+        renderer_.drawPill(10.0f, 8.0f, pw, 18.0f, rgba32(0, 12, 28, 195));
+        renderer_.drawTextTruncated(st, 19.0f, 11.0f, pw - 16.0f, 0.33f, rgbHex(0xFFFFFF), true);
+    }
+}
+
+void MoonskyApp::renderVideoPlayerBottom() {
+    std::string title = videoPlayer_.video().isGif ? "GIF Player" : "Video Player";
+    M3EComponents::drawTopAppBar(renderer_, theme_, title, true, IconType::Video, false,
+                                 videoPlayer_.isBuffering(), elapsedSec_);
+
+    // Progress + status card
+    renderer_.drawRoundedRect(10.0f, 42.0f, Renderer::kBotW - 20.0f, 52.0f, 16.0f, theme_.surfaceContainerLow);
+    renderer_.drawTextTruncated(videoPlayer_.statusText(), 20.0f, 50.0f, Renderer::kBotW - 40.0f,
+                                M3ETheme::typography().titleMedium, theme_.onSurface, true);
+    renderer_.drawWavyProgress(20.0f, 76.0f, Renderer::kBotW - 40.0f, videoPlayer_.progress(),
+                               videoPlayer_.isPaused() ? 0.0f : elapsedSec_ * 4.0f,
+                               theme_.surfaceContainerHighest, theme_.primary);
+
+    // Alt text / video info card
+    renderer_.drawRoundedRect(10.0f, 102.0f, Renderer::kBotW - 20.0f, 70.0f, 16.0f, theme_.surfaceContainerLow);
+    renderer_.drawText("DESCRIPTION / ALT TEXT", 20.0f, 110.0f, 0.33f, theme_.primary, true);
+    renderer_.drawWrappedText(videoPlayer_.video().alt.empty()
+                                  ? "New 3DS hardware H.264 playback (mvd:STD). Press B to close."
+                                  : videoPlayer_.video().alt,
+                              20.0f, 126.0f, Renderer::kBotW - 40.0f, M3ETheme::typography().bodyMedium,
+                              theme_.onSurfaceVariant, 3);
+
+    // Controls
+    bool finished = (videoPlayer_.progress() >= 0.99f);
+    std::string playLbl = finished ? "Replay (A)" : (videoPlayer_.isPaused() ? "Resume (A)" : "Pause (A)");
+    IconType playIco = (finished || videoPlayer_.isPaused()) ? IconType::Play : IconType::Pause;
+    M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 184.0f, 168.0f, 36.0f},
+                              playLbl, ButtonStyle::Filled, true, true, playIco);
+    M3EComponents::drawButton(renderer_, theme_, Rect{186.0f, 184.0f, 124.0f, 36.0f},
+                              "Restart (Y)", ButtonStyle::Tonal, false, true, IconType::Refresh);
 }
 
 } // namespace moonsky

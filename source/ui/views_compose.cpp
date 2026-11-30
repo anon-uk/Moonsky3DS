@@ -242,13 +242,13 @@ void MoonskyApp::updateLogin(float dt, const InputState& in) {
             openOptions();
             return;
         }
-        if (in.tapY >= 52.0f && in.tapY < 92.0f) {
+        if (in.tapY >= 54.0f && in.tapY < 94.0f) {
             loginSelectedIdx_ = 0;
             activateRow(0);
-        } else if (in.tapY >= 98.0f && in.tapY < 138.0f) {
+        } else if (in.tapY >= 104.0f && in.tapY < 144.0f) {
             loginSelectedIdx_ = 1;
             activateRow(1);
-        } else if (in.tapY >= 148.0f && in.tapY < 190.0f) {
+        } else if (in.tapY >= 150.0f && in.tapY < 192.0f) {
             loginSelectedIdx_ = 2;
             activateRow(2);
         } else if (!accounts_.empty() && in.tapY >= 198.0f && in.tapX >= 60.0f) {
@@ -325,7 +325,7 @@ void MoonskyApp::renderLoginBottom() {
 }
 
 // =========================================================================
-// LOGIN OPTIONS (Bottom-Left Gear Menu: PDS, TLS, Saved Accounts, Theme, Update)
+// LOGIN OPTIONS (Bottom-Left Gear Menu: PDS, TLS, Saved Accounts, Theme, 800px, Update)
 // =========================================================================
 
 void MoonskyApp::updateLoginOptions(float dt, const InputState& in) {
@@ -335,7 +335,8 @@ void MoonskyApp::updateLoginOptions(float dt, const InputState& in) {
         return;
     }
 
-    int totalRows = 5 + static_cast<int>(accounts_.size());
+    int shownAccounts = std::min<int>(2, static_cast<int>(accounts_.size()));
+    int totalRows = 6 + shownAccounts;
     if (in.navDown) loginOptSel_ = (loginOptSel_ + 1) % totalRows;
     else if (in.navUp) loginOptSel_ = (loginOptSel_ + totalRows - 1) % totalRows;
 
@@ -355,17 +356,22 @@ void MoonskyApp::updateLoginOptions(float dt, const InputState& in) {
             applyTheme();
             saveSettings();
         } else if (row == 4) {
+            settings_.wideTopScreen = !settings_.wideTopScreen;
+            applyTheme();
+            saveSettings();
+            snackbar_.show(settings_.wideTopScreen ? "Top Screen: 800px Wide Mode ON" : "Top Screen: 400px Standard");
+        } else if (row == 5) {
             pushScreen(AppScreen::Updater);
             if (updateInfo_.latestVersion.empty()) checkForAppUpdate(false);
         } else {
-            size_t accIdx = static_cast<size_t>(row - 5);
+            size_t accIdx = static_cast<size_t>(row - 6);
             if (accIdx < accounts_.size()) switchAccount(accIdx);
         }
     };
 
     if (in.pressedA()) activate(loginOptSel_);
     if (in.tapped && in.tapY >= 38.0f) {
-        int idx = static_cast<int>((in.tapY - 38.0f) / 29.0f);
+        int idx = static_cast<int>((in.tapY - 38.0f) / 25.0f);
         if (idx >= 0 && idx < totalRows) {
             loginOptSel_ = idx;
             activate(idx);
@@ -393,21 +399,22 @@ void MoonskyApp::renderLoginOptionsBottom() {
     std::string updLabel = updateInfo_.updateAvailable
                                ? ("Update Available (" + updateInfo_.latestVersion + ")!")
                                : ("App Updates (v" + std::string(kAppVersion) + ")");
-    std::string rows[5] = {
+    std::string rows[6] = {
         "PDS: " + loginPds_,
         std::string("TLS Verification: ") + (loginInsecureTls_ ? "Relaxed" : "Strict"),
         "Theme: " + M3ETheme::themeModeName(settings_.themeMode),
         "Blue Accent: " + M3ETheme::accentName(settings_.accent),
+        std::string("Top Screen: ") + (settings_.wideTopScreen ? "800px Wide" : "400px Standard"),
         updLabel
     };
-    for (int i = 0; i < 5; ++i) {
-        ButtonStyle st = (i == 4 && updateInfo_.updateAvailable) ? ButtonStyle::Filled : ButtonStyle::Tonal;
-        M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f + i * 29.0f, Renderer::kBotW - 20.0f, 25.0f},
+    for (int i = 0; i < 6; ++i) {
+        ButtonStyle st = (i == 5 && updateInfo_.updateAvailable) ? ButtonStyle::Filled : ButtonStyle::Tonal;
+        M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f + i * 25.0f, Renderer::kBotW - 20.0f, 22.0f},
                                   rows[i], st, i == loginOptSel_);
     }
     for (size_t i = 0; i < accounts_.size() && i < 2; ++i) {
-        int row = static_cast<int>(5 + i);
-        M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f + row * 29.0f, Renderer::kBotW - 20.0f, 25.0f},
+        int row = static_cast<int>(6 + i);
+        M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f + row * 25.0f, Renderer::kBotW - 20.0f, 22.0f},
                                   "Sign in as @" + accounts_[i].handle, ButtonStyle::Outlined,
                                   row == loginOptSel_, true, IconType::Profile);
     }
@@ -693,14 +700,27 @@ void MoonskyApp::updateSdPicker(float dt, const InputState& in) {
     }
 
     sdPickerScroll_.setBounds(sdEntries_.size() * 34.0f + 12.0f, Renderer::kBotH - 36.0f);
+    if (std::fabs(in.cpadY) > 0.01f) {
+        sdPickerScroll_.scrollBy(-in.cpadY * 260.0f * dt);
+        if (!sdEntries_.empty()) {
+            int idx = static_cast<int>((sdPickerScroll_.offset() + 14.0f) / 34.0f);
+            sdPickerSel_ = std::max(0, std::min(idx, static_cast<int>(sdEntries_.size()) - 1));
+        }
+    }
     if (in.touchDown && in.touchY >= 36.0f) sdPickerScroll_.beginDrag(in.touchY);
     else if (in.touchHeld && sdPickerScroll_.isDragging()) sdPickerScroll_.updateDrag(in.touchY, dt);
     else if (in.touchUp && sdPickerScroll_.isDragging()) sdPickerScroll_.endDrag();
     sdPickerScroll_.update(dt);
 
     if (!sdEntries_.empty()) {
-        if (in.navDown && sdPickerSel_ + 1 < static_cast<int>(sdEntries_.size())) sdPickerSel_++;
-        else if (in.navUp && sdPickerSel_ > 0) sdPickerSel_--;
+        sdPickerSel_ = std::max(0, std::min(sdPickerSel_, static_cast<int>(sdEntries_.size()) - 1));
+        if (in.navDown && sdPickerSel_ + 1 < static_cast<int>(sdEntries_.size())) {
+            sdPickerSel_++;
+            sdPickerScroll_.ensureVisible(sdPickerSel_ * 34.0f, (sdPickerSel_ + 1) * 34.0f);
+        } else if (in.navUp && sdPickerSel_ > 0) {
+            sdPickerSel_--;
+            sdPickerScroll_.ensureVisible(sdPickerSel_ * 34.0f, (sdPickerSel_ + 1) * 34.0f);
+        }
 
         auto selectEntry = [&](int idx) {
             const auto& e = sdEntries_[idx];
@@ -884,7 +904,7 @@ void MoonskyApp::updateSettings(float dt, const InputState& in) {
         popScreen();
         return;
     }
-    constexpr int kRows = 7;
+    constexpr int kRows = 8;
     if (in.navDown) settingsSelectedIdx_ = (settingsSelectedIdx_ + 1) % kRows;
     else if (in.navUp) settingsSelectedIdx_ = (settingsSelectedIdx_ + kRows - 1) % kRows;
 
@@ -909,18 +929,24 @@ void MoonskyApp::updateSettings(float dt, const InputState& in) {
                 snackbar_.show("Motion: " + M3EMotion::schemeName(settings_.motionScheme));
                 break;
             case 3:
+                settings_.wideTopScreen = !settings_.wideTopScreen;
+                applyTheme();
+                saveSettings();
+                snackbar_.show(settings_.wideTopScreen ? "Top Screen: 800px Wide Mode ON" : "Top Screen: 400px Standard");
+                break;
+            case 4:
                 pushScreen(AppScreen::Updater);
                 if (updateInfo_.latestVersion.empty()) checkForAppUpdate(false);
                 break;
-            case 4:
+            case 5:
                 imageCache_.clearGpuCache();
                 Storage::clearDiskCache();
                 snackbar_.show("Image & GPU cache cleared!");
                 break;
-            case 5:
+            case 6:
                 resetToScreen(AppScreen::Login);
                 break;
-            case 6:
+            case 7:
                 signOutCurrent();
                 break;
         }
@@ -928,7 +954,7 @@ void MoonskyApp::updateSettings(float dt, const InputState& in) {
 
     if (in.pressedA()) activate(settingsSelectedIdx_);
     if (in.tapped && in.tapY >= 38.0f) {
-        int idx = static_cast<int>((in.tapY - 38.0f) / 28.0f);
+        int idx = static_cast<int>((in.tapY - 38.0f) / 25.0f);
         if (idx >= 0 && idx < kRows) {
             settingsSelectedIdx_ = idx;
             activate(idx);
@@ -954,9 +980,10 @@ void MoonskyApp::renderSettingsTop() {
 
     uint64_t cacheKb = Storage::getDiskCacheSize() / 1024;
     renderer_.drawRoundedRect(12.0f, 146.0f, Renderer::kTopW - 24.0f, 76.0f, 16.0f, theme_.surfaceContainerLow);
-    renderer_.drawText("Motion Physics: " + M3EMotion::schemeName(settings_.motionScheme),
+    renderer_.drawText("Display: " + std::string(settings_.wideTopScreen ? "800px Wide Mode" : "400px Standard") +
+                       "  ·  Motion: " + M3EMotion::schemeName(settings_.motionScheme),
                        24.0f, 156.0f, M3ETheme::typography().titleMedium, theme_.onSurface, true);
-    renderer_.drawText("Hardware: " + std::string(isNew3ds_ ? "New 3DS (804MHz + Core 2 + C-Stick)" : "Nintendo 3DS"),
+    renderer_.drawText("Hardware: " + std::string(isNew3ds_ ? "New 3DS (804MHz · L2 · Core 2 · H.264)" : "Nintendo 3DS"),
                        24.0f, 174.0f, M3ETheme::typography().labelLarge, theme_.primary);
     renderer_.drawText("PDS: " + uiSession_.pdsUrl + "  ·  Cache: " + std::to_string(cacheKb) + " KB",
                        24.0f, 192.0f, 0.34f, theme_.onSurfaceVariant);
@@ -967,20 +994,21 @@ void MoonskyApp::renderSettingsBottom() {
     std::string updRow = updateInfo_.updateAvailable
                              ? ("Update Available (" + updateInfo_.latestVersion + ")!")
                              : ("Check for Updates (v" + std::string(kAppVersion) + ")");
-    std::string rows[7] = {
+    std::string rows[8] = {
         "Theme Mode: " + M3ETheme::themeModeName(settings_.themeMode),
         "Blue Accent: " + M3ETheme::accentName(settings_.accent),
         "Animation: " + M3EMotion::schemeName(settings_.motionScheme),
+        std::string("Top Screen: ") + (settings_.wideTopScreen ? "800px Wide" : "400px Standard"),
         updRow,
         "Clear Image Disk & GPU Cache",
         "Switch / Add Account",
         "Sign Out @" + uiSession_.handle
     };
-    for (int i = 0; i < 7; ++i) {
-        ButtonStyle st = (i == 6) ? ButtonStyle::Danger
-                         : ((i == 3 && updateInfo_.updateAvailable) ? ButtonStyle::Filled
-                            : (i < 4 ? ButtonStyle::Tonal : ButtonStyle::Outlined));
-        M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f + i * 28.0f, Renderer::kBotW - 20.0f, 24.0f},
+    for (int i = 0; i < 8; ++i) {
+        ButtonStyle st = (i == 7) ? ButtonStyle::Danger
+                         : ((i == 4 && updateInfo_.updateAvailable) ? ButtonStyle::Filled
+                            : (i < 5 ? ButtonStyle::Tonal : ButtonStyle::Outlined));
+        M3EComponents::drawButton(renderer_, theme_, Rect{10.0f, 38.0f + i * 25.0f, Renderer::kBotW - 20.0f, 22.0f},
                                   rows[i], st, i == settingsSelectedIdx_);
     }
 }
