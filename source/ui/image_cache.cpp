@@ -288,7 +288,8 @@ void resizeAndSwizzle(const std::vector<uint8_t>& srcRgba, int srcW, int srcH,
         float sy = (static_cast<float>(y) + 0.5f) * static_cast<float>(srcH) / static_cast<float>(outImgH) - 0.5f;
         int iy = std::max(0, std::min(srcH - 1, static_cast<int>(std::round(sy))));
 
-        uint32_t dstY = static_cast<uint32_t>(outTexH - 1 - y);
+        // PICA200 tiled textures map row 0 to V=1.0 (subtex.top), so do not flip Y
+        uint32_t dstY = static_cast<uint32_t>(y);
         uint32_t tileY = dstY >> 3;
 
         for (int x = 0; x < outImgW; ++x) {

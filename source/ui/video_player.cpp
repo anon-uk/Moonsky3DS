@@ -55,7 +55,8 @@ void swizzleRgb565ToTex512x256(const uint16_t* src, int w, int h, std::vector<ui
     uint32_t tilesPerRow = kTexW / 8;
 
     for (int y = 0; y < ch; ++y) {
-        uint32_t dstY = static_cast<uint32_t>(kTexH - 1 - y);
+        // PICA200 tiled textures map row 0 to V=1.0 (subtex.top), so do not flip Y
+        uint32_t dstY = static_cast<uint32_t>(y);
         uint32_t tileY = dstY >> 3;
         const uint16_t* row = src + static_cast<size_t>(y) * w;
         for (int x = 0; x < cw; ++x) {

@@ -105,10 +105,6 @@ void Renderer::beginTopScreen(uint32_t clearColor) {
 #ifdef __3DS__
     C2D_TargetClear(topTarget_, clearColor);
     C2D_SceneBegin(topTarget_);
-    if (wideMode_) {
-        // Render 400x240 logical coordinates at full 800x240 physical sharpness!
-        C2D_SceneSize(400, 240, true);
-    }
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 #endif
 }
