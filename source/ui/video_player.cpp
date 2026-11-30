@@ -437,7 +437,8 @@ void VideoPlayer::decodeLoop() {
                 GSPGPU_FlushDataCache(nalBuf, nalLen);
 
                 MVDSTD_ProcessNALUnitOut tmpOut{};
-                ret = mvdstdProcessVideoFrame(nalBuf, nalLen, 0, &tmpOut);
+                void* mvdInBuf = osConvertOldLINEARMemToNew(nalBuf);
+                ret = mvdstdProcessVideoFrame(mvdInBuf ? mvdInBuf : nalBuf, nalLen, 0, &tmpOut);
                 if (!MVD_CHECKNALUPROC_SUCCESS(ret)) continue;
 
                 if (ret == MVD_STATUS_FRAMEREADY || ret == MVD_STATUS_OK) {
