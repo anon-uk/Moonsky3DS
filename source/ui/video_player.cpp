@@ -183,6 +183,13 @@ void VideoPlayer::demuxMpegTsH264(const std::vector<uint8_t>& tsData, std::vecto
             continue;
         }
 
+        // Fallback: if PMT was missing/non-standard, auto-detect video PID from PES stream_id 0xE0..0xEF
+        if (videoPid == 0xFFFF && pusi && pid != 0x0000 && pid != pmtPid &&
+            pay + 9 <= 188 && pkt[pay] == 0x00 && pkt[pay + 1] == 0x00 &&
+            pkt[pay + 2] == 0x01 && (pkt[pay + 3] & 0xF0) == 0xE0) {
+            videoPid = pid;
+        }
+
         // Video elementary stream PES packets -> strip PES header and emit raw Annex-B H.264
         if (pid == videoPid) {
             size_t dataOff = pay;
@@ -328,7 +335,7 @@ void VideoPlayer::decodeLoop() {
     HttpClient http;
     http.setTimeoutSeconds(18);
 
-    // 1) Fetch HLS master playlist & select 360p H.264 stream
+    // 1) Fetch HLS master playlist & select lowest-bandwidth H.264 stream + parse RESOLUTION=WxH
     auto masterResp = http.get(video_.playlistUrl, {}, &stopReq_);
     if (stopReq_.load()) return;
     if (!masterResp.ok()) {
@@ -337,7 +344,38 @@ void VideoPlayer::decodeLoop() {
         return;
     }
 
+    int srcW = video_.width > 0 ? video_.width : 640;
+    int srcH = video_.height > 0 ? video_.height : 360;
     std::string variantUrl = selectHlsVariant(masterResp.body, video_.playlistUrl);
+    {
+        // Parse RESOLUTION=WxH associated with the lowest-bandwidth stream
+        int bestBw = INT_MAX;
+        size_t pos = 0;
+        while (pos < masterResp.body.size()) {
+            size_t nl = masterResp.body.find('\n', pos);
+            std::string line = trimLine(nl == std::string::npos ? masterResp.body.substr(pos)
+                                                                : masterResp.body.substr(pos, nl - pos));
+            pos = (nl == std::string::npos) ? masterResp.body.size() : nl + 1;
+            if (line.compare(0, 18, "#EXT-X-STREAM-INF:") == 0) {
+                int bw = 1000000;
+                size_t bwPos = line.find("BANDWIDTH=");
+                if (bwPos != std::string::npos) bw = std::atoi(line.c_str() + bwPos + 10);
+                size_t resPos = line.find("RESOLUTION=");
+                if (resPos != std::string::npos && bw < bestBw) {
+                    int rw = 0, rh = 0;
+                    if (std::sscanf(line.c_str() + resPos + 11, "%dx%d", &rw, &rh) == 2 && rw > 0 && rh > 0) {
+                        bestBw = bw;
+                        srcW = rw;
+                        srcH = rh;
+                    }
+                }
+            }
+        }
+    }
+    // Align MVD input dimensions to 16px macroblocks
+    u32 inW = static_cast<u32>(std::max(64, std::min(1280, (srcW + 15) & ~15)));
+    u32 inH = static_cast<u32>(std::max(64, std::min(720, (srcH + 15) & ~15)));
+
     std::string segPlaylist = masterResp.body;
     std::string segBase = video_.playlistUrl;
     if (!variantUrl.empty()) {
@@ -361,7 +399,9 @@ void VideoPlayer::decodeLoop() {
                             MVD_DEFAULT_WORKBUF_SIZE, nullptr);
     if (R_FAILED(ret)) {
         buffering_.store(false);
-        setStatus("MVD H.264 init unavailable (requires New 3DS)");
+        char errBuf[64];
+        std::snprintf(errBuf, sizeof(errBuf), "MVD init failed (0x%08X)", static_cast<unsigned>(ret));
+        setStatus(errBuf);
         return;
     }
 
@@ -377,9 +417,10 @@ void VideoPlayer::decodeLoop() {
     }
 
     MVDSTD_Config config{};
-    mvdstdGenerateDefaultConfig(&config, static_cast<u32>(dispW_), static_cast<u32>(dispH_),
+    mvdstdGenerateDefaultConfig(&config, inW, inH,
                                 static_cast<u32>(dispW_), static_cast<u32>(dispH_),
                                 nullptr, reinterpret_cast<u32*>(outRgb), reinterpret_cast<u32*>(outRgb));
+    MVDSTD_SetConfig(&config);
 
     std::vector<uint8_t> tsBytes;
     std::vector<uint8_t> h264Bytes;
@@ -387,6 +428,11 @@ void VideoPlayer::decodeLoop() {
 
     do {
         restartReq_.store(false);
+        int totalDecodedFrames = 0;
+        Result lastProcRet = 0;
+        Result lastRendRet = 0;
+        size_t totalNals = 0;
+
         for (size_t sIdx = 0; sIdx < segments.size() && !stopReq_.load() && !restartReq_.load(); ++sIdx) {
             buffering_.store(true);
             setStatus("Streaming segment " + std::to_string(sIdx + 1) + "/" + std::to_string(segments.size()));
@@ -396,7 +442,10 @@ void VideoPlayer::decodeLoop() {
             if (!sResp.ok() || tsBytes.empty()) continue;
 
             demuxMpegTsH264(tsBytes, h264Bytes);
-            if (h264Bytes.size() < 8) continue;
+            if (h264Bytes.size() < 8) {
+                setStatus("Segment " + std::to_string(sIdx + 1) + " has no H.264 TS stream");
+                continue;
+            }
             buffering_.store(false);
             setStatus("Playing (" + std::to_string(sIdx + 1) + "/" + std::to_string(segments.size()) + ")");
 
@@ -413,6 +462,7 @@ void VideoPlayer::decodeLoop() {
                     }
                 }
             }
+            totalNals += nalStarts.size();
 
             uint64_t lastFrameMs = monotonicMs();
             for (size_t n = 0; n < nalStarts.size() && !stopReq_.load() && !restartReq_.load(); ++n) {
@@ -433,18 +483,25 @@ void VideoPlayer::decodeLoop() {
                     nalLen -= 1;
                 }
 
+                // Skip AUD (9) and Filler (12) delimiter NAL units
+                uint8_t nalType = h264Bytes[start + 3] & 0x1F;
+                if (nalType == 9 || nalType == 12) continue;
+
                 std::memcpy(nalBuf, h264Bytes.data() + start, nalLen);
                 GSPGPU_FlushDataCache(nalBuf, nalLen);
 
                 MVDSTD_ProcessNALUnitOut tmpOut{};
                 void* mvdInBuf = osConvertOldLINEARMemToNew(nalBuf);
                 ret = mvdstdProcessVideoFrame(mvdInBuf ? mvdInBuf : nalBuf, nalLen, 0, &tmpOut);
+                lastProcRet = ret;
                 if (!MVD_CHECKNALUPROC_SUCCESS(ret)) continue;
 
-                if (ret == MVD_STATUS_FRAMEREADY || ret == MVD_STATUS_OK) {
+                // Render on any picture-ready status (OK, FRAMEREADY, NALUPROCFLAG — matches devkitPro example)
+                if (ret != MVD_STATUS_PARAMSET && ret != MVD_STATUS_INCOMPLETEPROCESSING) {
                     config.physaddr_outdata0 = osConvertVirtToPhys(outRgb);
                     Result r2 = mvdstdRenderVideoFrame(&config, true);
-                    if (r2 == MVD_STATUS_OK) {
+                    lastRendRet = r2;
+                    if (r2 == MVD_STATUS_OK || r2 == 0) {
                         GSPGPU_InvalidateDataCache(outRgb, static_cast<size_t>(dispW_) * dispH_ * sizeof(u16));
                         swizzleRgb565ToTex512x256(outRgb, dispW_, dispH_, tiledFrame);
                         {
@@ -454,6 +511,7 @@ void VideoPlayer::decodeLoop() {
                             pendingH_ = dispH_;
                             hasPendingFrame_ = true;
                         }
+                        totalDecodedFrames++;
                         // Pace playback cleanly (~30fps)
                         uint64_t nowMs = monotonicMs();
                         if (nowMs - lastFrameMs < 33) {
@@ -469,7 +527,16 @@ void VideoPlayer::decodeLoop() {
         }
         if (!stopReq_.load() && !restartReq_.load() && !autoLoop_) {
             progress_.store(1.0f);
-            setStatus("Finished (Press A to replay)");
+            if (totalDecodedFrames == 0) {
+                char diag[96];
+                std::snprintf(diag, sizeof(diag), "No video frames (nals=%u p=0x%X r=0x%X)",
+                              static_cast<unsigned>(totalNals),
+                              static_cast<unsigned>(lastProcRet),
+                              static_cast<unsigned>(lastRendRet));
+                setStatus(diag);
+            } else {
+                setStatus("Finished (Press A to replay)");
+            }
             // Wait until user restarts or closes
             while (!stopReq_.load() && !restartReq_.load()) {
                 svcSleepThread(40 * 1000 * 1000LL);

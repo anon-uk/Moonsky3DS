@@ -538,7 +538,7 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
 
     // Expressive hero card container (tall enough to encompass scrolled content cleanly)
     float cardTop = y;
-    float bgH = std::max(204.0f, 204.0f + scrollY + 260.0f);
+    float bgH = std::max(204.0f, 204.0f + scrollY + 440.0f);
     r.drawRoundedRect(x, cardTop, w, bgH, M3ETheme::shapes().extraLarge, theme.surfaceContainerLow);
     r.drawRoundedRectOutline(x, cardTop, w, bgH, M3ETheme::shapes().extraLarge, 1.0f, theme.outlineVariant);
 
@@ -578,49 +578,92 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
                                       &post.facets, theme.linkAccent) + 8.0f;
         }
 
-        // Real GPU-decoded images & animated GIFs preview grid!
+        // Real GPU-decoded images & animated GIFs preview grid (full uncrushed aspect ratio, C-Stick scrollable!)
         if (!post.images.empty()) {
             size_t cnt = std::min<size_t>(post.images.size(), 4);
             float availW = w - 24.0f;
-            float imgH = (cnt == 1) ? 105.0f : 74.0f;
             float gap = 6.0f;
-            float cellW = (cnt == 1) ? availW : (availW - gap) * 0.5f;
 
-            for (size_t i = 0; i < cnt; ++i) {
-                float ix = x + 12.0f + (i % 2) * (cellW + gap);
-                float iy = curY + (i / 2) * (imgH + gap);
-                r.drawRoundedRect(ix, iy, cellW, imgH, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
+            if (cnt == 1) {
+                CachedImage* ci = cache.getOrRequest(post.images[0].thumbUrl, 384, false);
+                float srcAspect = 16.0f / 9.0f;
+                if (ci && ci->ready && ci->origW > 0 && ci->origH > 0) {
+                    srcAspect = static_cast<float>(ci->origW) / static_cast<float>(ci->origH);
+                } else if (post.images[0].width > 0 && post.images[0].height > 0) {
+                    srcAspect = static_cast<float>(post.images[0].width) / static_cast<float>(post.images[0].height);
+                }
+                srcAspect = std::max(0.55f, std::min(2.6f, srcAspect));
+                float imgH = std::max(120.0f, std::min(300.0f, availW / srcAspect));
+                float ix = x + 12.0f;
+                float iy = curY;
 
-                CachedImage* ci = cache.getOrRequest(post.images[i].thumbUrl, 256, false);
+                r.drawRoundedRect(ix, iy, availW, imgH, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
 #ifdef __3DS__
                 if (ci && ci->ready && !ci->frames.empty()) {
-                    float srcAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);
-                    float dstAspect = cellW / imgH;
-                    float dw = cellW, dh = imgH;
-                    if (srcAspect > dstAspect) dh = cellW / srcAspect;
-                    else dw = imgH * srcAspect;
-                    r.drawTexture(ci->currentImage(), ix + (cellW - dw) * 0.5f, iy + (imgH - dh) * 0.5f,
+                    float realAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);
+                    float dstAspect = availW / imgH;
+                    float dw = availW, dh = imgH;
+                    if (realAspect > dstAspect) dh = availW / realAspect;
+                    else dw = imgH * realAspect;
+                    r.drawTexture(ci->currentImage(), ix + (availW - dw) * 0.5f, iy + (imgH - dh) * 0.5f,
                                   dw, dh, ci->fadeAlpha);
                 } else {
-                    r.drawIcon(IconType::Image, ix + cellW * 0.5f, iy + imgH * 0.5f, 18.0f, theme.primary);
+                    r.drawIcon(IconType::Image, ix + availW * 0.5f, iy + imgH * 0.5f, 20.0f, theme.primary);
                 }
 #else
                 (void)ci;
 #endif
-                if (!post.images[i].alt.empty()) {
-                    r.drawPill(ix + 4.0f, iy + imgH - 15.0f, 26.0f, 12.0f, rgba32(0, 12, 28, 190));
-                    r.drawText("ALT", ix + 17.0f, iy + imgH - 14.0f, 0.28f, rgbHex(0xFFFFFF), true, true);
+                if (!post.images[0].alt.empty()) {
+                    r.drawPill(ix + 6.0f, iy + imgH - 16.0f, 28.0f, 13.0f, rgba32(0, 12, 28, 195));
+                    r.drawText("ALT", ix + 20.0f, iy + imgH - 15.0f, 0.28f, rgbHex(0xFFFFFF), true, true);
                 }
+                curY += imgH + 8.0f;
+            } else {
+                float cellW = (availW - gap) * 0.5f;
+                float imgH = (cnt == 2) ? 136.0f : 114.0f;
+                for (size_t i = 0; i < cnt; ++i) {
+                    float ix = x + 12.0f + (i % 2) * (cellW + gap);
+                    float iy = curY + (i / 2) * (imgH + gap);
+                    r.drawRoundedRect(ix, iy, cellW, imgH, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
+
+                    CachedImage* ci = cache.getOrRequest(post.images[i].thumbUrl, 256, false);
+#ifdef __3DS__
+                    if (ci && ci->ready && !ci->frames.empty()) {
+                        float srcAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);
+                        float dstAspect = cellW / imgH;
+                        float dw = cellW, dh = imgH;
+                        if (srcAspect > dstAspect) dh = cellW / srcAspect;
+                        else dw = imgH * srcAspect;
+                        r.drawTexture(ci->currentImage(), ix + (cellW - dw) * 0.5f, iy + (imgH - dh) * 0.5f,
+                                      dw, dh, ci->fadeAlpha);
+                    } else {
+                        r.drawIcon(IconType::Image, ix + cellW * 0.5f, iy + imgH * 0.5f, 18.0f, theme.primary);
+                    }
+#else
+                    (void)ci;
+#endif
+                    if (!post.images[i].alt.empty()) {
+                        r.drawPill(ix + 4.0f, iy + imgH - 15.0f, 26.0f, 12.0f, rgba32(0, 12, 28, 190));
+                        r.drawText("ALT", ix + 17.0f, iy + imgH - 14.0f, 0.28f, rgbHex(0xFFFFFF), true, true);
+                    }
+                }
+                curY += ((cnt > 2) ? (imgH * 2.0f + gap) : imgH) + 8.0f;
             }
-            curY += ((cnt > 2) ? (imgH * 2.0f + gap) : imgH) + 8.0f;
         }
 
-        // Video / Bluesky GIF-Video thumbnail card (playable via New 3DS hardware H.264 MVD!)
+        // Video / Bluesky GIF-Video thumbnail card (full aspect ratio, playable via New 3DS hardware H.264 MVD!)
         if (post.video.present) {
             float vw = w - 24.0f;
-            float vh = 96.0f;
+            CachedImage* vi = cache.getOrRequest(post.video.thumbnailUrl, 384, false);
+            float vAspect = 16.0f / 9.0f;
+            if (vi && vi->ready && vi->origW > 0 && vi->origH > 0) {
+                vAspect = static_cast<float>(vi->origW) / static_cast<float>(vi->origH);
+            } else if (post.video.width > 0 && post.video.height > 0) {
+                vAspect = static_cast<float>(post.video.width) / static_cast<float>(post.video.height);
+            }
+            vAspect = std::max(0.65f, std::min(2.4f, vAspect));
+            float vh = std::max(130.0f, std::min(220.0f, vw / vAspect));
             r.drawRoundedRect(x + 12.0f, curY, vw, vh, M3ETheme::shapes().medium, theme.surfaceContainerHighest);
-            CachedImage* vi = cache.getOrRequest(post.video.thumbnailUrl, 256, false);
 #ifdef __3DS__
             if (vi && vi->ready && !vi->frames.empty()) {
                 float srcAspect = static_cast<float>(vi->origW) / std::max(1, vi->origH);
@@ -634,7 +677,7 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
 #else
             (void)vi;
 #endif
-            r.drawCircle(x + 12.0f + vw * 0.5f, curY + vh * 0.5f, 17.0f, rgba32(0, 24, 60, 210));
+            r.drawCircle(x + 12.0f + vw * 0.5f, curY + vh * 0.5f, 18.0f, rgba32(0, 24, 60, 210));
             r.drawIcon(IconType::Play, x + 13.0f + vw * 0.5f, curY + vh * 0.5f, 14.0f, rgbHex(0xFFFFFF));
             std::string badge = post.video.isGif ? "GIF Video · X to Play" : "HLS Video · X to Play";
             float bw = r.measureText(badge, 0.30f) + 14.0f;
@@ -647,12 +690,17 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
         if (post.external.present) {
             float ew = w - 24.0f;
             if (post.external.isGif) {
-                float gh = 96.0f;
-                r.drawRoundedRect(x + 12.0f, curY, ew, gh, M3ETheme::shapes().medium, theme.surfaceContainerHighest);
                 CachedImage* gi = cache.getOrRequest(post.external.uri, 192, false);
                 if (!gi && !post.external.thumbUrl.empty()) {
                     gi = cache.getOrRequest(post.external.thumbUrl, 256, false);
                 }
+                float gAspect = 4.0f / 3.0f;
+                if (gi && gi->ready && gi->origW > 0 && gi->origH > 0) {
+                    gAspect = static_cast<float>(gi->origW) / static_cast<float>(gi->origH);
+                }
+                gAspect = std::max(0.65f, std::min(2.4f, gAspect));
+                float gh = std::max(125.0f, std::min(210.0f, ew / gAspect));
+                r.drawRoundedRect(x + 12.0f, curY, ew, gh, M3ETheme::shapes().medium, theme.surfaceContainerHighest);
 #ifdef __3DS__
                 if (gi && gi->ready && !gi->frames.empty()) {
                     float srcAspect = static_cast<float>(gi->origW) / std::max(1, gi->origH);
@@ -730,12 +778,12 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
                    post.viewerBookmarked ? theme.bookmarkAccent : theme.onSurfaceVariant,
                    post.viewerBookmarked, 1.0f);
 
-    float contentBottom = curY + 30.0f + scrollY;
-    float viewH = Renderer::kTopH - 28.0f;
-    float maxScroll = std::max(0.0f, contentBottom - Renderer::kTopH + 6.0f);
+    float contentBottom = curY + 34.0f + scrollY;
+    float viewH = Renderer::kTopH - 38.0f;
+    float maxScroll = std::max(0.0f, contentBottom - (Renderer::kTopH - 18.0f));
 
     if (maxScroll > 1.0f) {
-        float trackY = 28.0f;
+        float trackY = 26.0f;
         float trackH = viewH - 6.0f;
         float thumbH = std::max(22.0f, trackH * (viewH / std::max(viewH + 1.0f, viewH + maxScroll)));
         float frac = std::max(0.0f, std::min(1.0f, scrollY / maxScroll));
