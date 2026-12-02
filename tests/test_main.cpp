@@ -137,6 +137,24 @@ void testModerationEngine() {
     ASSERT_TRUE(!adultWarn.filterOut);
     ASSERT_TRUE(adultWarn.warnPost);
     ASSERT_TRUE(adultWarn.blurMedia);
+
+    auto noAdultWarning = ModerationEngine::evaluatePost(labeled, prefs, "did:plc:viewer", 0, false);
+    ASSERT_TRUE(!noAdultWarning.filterOut && !noAdultWarning.warnPost && !noAdultWarning.blurMedia);
+
+    labeled.labels.push_back(Label{"did:plc:mod", "graphic-media", false});
+    auto otherWarning = ModerationEngine::evaluatePost(labeled, prefs, "did:plc:viewer", 0, false);
+    ASSERT_TRUE(otherWarning.warnPost && otherWarning.blurMedia);
+    ASSERT_EQ(otherWarning.reasonLabel, std::string("Graphic Media"));
+    labeled.labels.pop_back();
+
+    prefs.labelPrefs.push_back(ContentLabelPref{"did:plc:mod", "porn", "hide"});
+    ASSERT_TRUE(ModerationEngine::evaluatePost(labeled, prefs, "did:plc:viewer", 0, false).filterOut);
+    prefs.labelPrefs.clear();
+
+    labeled.labels.front().val = "nsfw";
+    ASSERT_TRUE(ModerationEngine::evaluatePost(labeled, prefs, "did:plc:viewer").warnPost);
+    prefs.adultContentEnabled = false;
+    ASSERT_TRUE(ModerationEngine::evaluatePost(labeled, prefs, "did:plc:viewer", 0, false).filterOut);
 }
 
 void testM3EMotionAndTheme() {
@@ -237,6 +255,16 @@ void testEmojiAndImageUrls() {
     ASSERT_TRUE(clean.find("[fire]") != std::string::npos);
     ASSERT_TRUE(clean.find("xD") != std::string::npos);
     ASSERT_TRUE(clean.find("\xEF\xB8\x8F") == std::string::npos); // variation selector stripped
+
+    auto emoji = sanitizeFor3dsFont("A❤️‍🔥👍🏿🇺🇸∞", true);
+    ASSERT_EQ(emoji.size(), size_t{13});
+    ASSERT_TRUE(emojiAtlasIndexAt(emoji, 0) == -1);
+    ASSERT_TRUE(emojiAtlasIndexAt(emoji, 1) >= 0);
+    ASSERT_TRUE(emojiAtlasIndexAt(emoji, 4) >= 0);
+    ASSERT_TRUE(emojiAtlasIndexAt(emoji, 7) >= 0);
+    ASSERT_TRUE(emojiAtlasIsMonochrome(emojiAtlasIndexAt(emoji, 10)));
+    ASSERT_EQ(sanitizeFor3dsFont("𝟙𝟚𝟛"), std::string("123"));
+    ASSERT_EQ(sanitizeFor3dsFont("\xC2" "a"), std::string("?a"));
 
     // Bluesky CDN WebP -> @jpeg normalization
     std::string noSuffix = "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafkrei123";

@@ -4,6 +4,7 @@
 #include "core/time_util.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 
@@ -36,23 +37,9 @@ bool MoonskyApp::init() {
 
     client_.setOnSessionUpdated([this](const Session& updated) {
         worker_.postToMain([this, updated]() {
+            if (uiSession_.did != updated.did) return;
             uiSession_ = updated;
-            bool found = false;
-            for (auto& acc : accounts_) {
-                if (acc.did == updated.did) {
-                    acc = updated;
-                    acc.active = true;
-                    found = true;
-                } else {
-                    acc.active = false;
-                }
-            }
-            if (!found && updated.isValid()) {
-                Session s = updated;
-                s.active = true;
-                accounts_.push_back(s);
-            }
-            saveAccounts();
+            rememberSession(updated);
         });
     });
 
@@ -95,7 +82,7 @@ void MoonskyApp::shutdown() {
 
 void MoonskyApp::pushScreen(AppScreen s) {
     screenStack_.push_back(s);
-    if (s == AppScreen::Settings) refreshSettingsCacheSize();
+    if (s == AppScreen::Settings) openSettingsPage(SettingsPage::Main);
     topShowcaseScroll_ = 0.0f;
     topShowcaseMaxScroll_ = 0.0f;
     screenSlide_.snap(36.0f);
@@ -136,6 +123,9 @@ void MoonskyApp::applyTheme() {
     theme_ = M3ETheme::build(settings_.themeMode, settings_.accent);
     M3EMotion::setScheme(settings_.motionScheme);
     renderer_.setWideMode(settings_.wideTopScreen);
+    renderer_.setLargePostText(settings_.largePostText);
+    renderer_.setLargerAltBadges(settings_.largerAltBadges);
+    imageCache_.setAnimateGifs(settings_.animateGifs);
 }
 
 // =========================================================================
@@ -150,6 +140,17 @@ void MoonskyApp::loadLocalState() {
         settings_.accent = static_cast<BlueAccent>(std::max<int64_t>(0, std::min<int64_t>(3, sj.integer("accent", 0))));
         settings_.motionScheme = static_cast<MotionScheme>(std::max<int64_t>(0, std::min<int64_t>(2, sj.integer("motionScheme", 0))));
         settings_.wideTopScreen = sj.boolean("wideTopScreen", true);
+        settings_.showAdultContentWarnings = sj.boolean("showAdultContentWarnings", true);
+        settings_.showExternalPreviews = sj.boolean("showExternalPreviews", true);
+        settings_.showTrendingTopics = sj.boolean("showTrendingTopics", true);
+        settings_.showNotificationBadges = sj.boolean("showNotificationBadges", true);
+        settings_.postLanguage = sj.str("postLanguage", "en");
+        settings_.contentLanguage = sj.str("contentLanguage");
+        settings_.largePostText = sj.boolean("largePostText");
+        settings_.largerAltBadges = sj.boolean("largerAltBadges");
+        settings_.requireAltText = sj.boolean("requireAltText");
+        settings_.animateGifs = sj.boolean("animateGifs", true);
+        settings_.threadTreeView = sj.boolean("threadTreeView", true);
     }
 
     // 2) Saved multi-accounts
@@ -180,6 +181,12 @@ void MoonskyApp::loadLocalState() {
             ComposeDraft cd;
             cd.id = d.str("id");
             cd.updatedAt = d.str("updatedAt");
+            if (d["langs"].isArray()) {
+                cd.langs.clear();
+                for (const auto& lang : d["langs"].asArray()) {
+                    if (lang.isString()) cd.langs.push_back(lang.asString());
+                }
+            }
             for (const auto& t : d["texts"].asArray()) {
                 if (t.isString()) cd.threadTexts.push_back(t.asString());
             }
@@ -215,6 +222,17 @@ void MoonskyApp::saveSettings() {
     root["accent"] = static_cast<int>(settings_.accent);
     root["motionScheme"] = static_cast<int>(settings_.motionScheme);
     root["wideTopScreen"] = settings_.wideTopScreen;
+    root["showAdultContentWarnings"] = settings_.showAdultContentWarnings;
+    root["showExternalPreviews"] = settings_.showExternalPreviews;
+    root["showTrendingTopics"] = settings_.showTrendingTopics;
+    root["showNotificationBadges"] = settings_.showNotificationBadges;
+    root["postLanguage"] = settings_.postLanguage;
+    root["contentLanguage"] = settings_.contentLanguage;
+    root["largePostText"] = settings_.largePostText;
+    root["largerAltBadges"] = settings_.largerAltBadges;
+    root["requireAltText"] = settings_.requireAltText;
+    root["animateGifs"] = settings_.animateGifs;
+    root["threadTreeView"] = settings_.threadTreeView;
     Storage::saveJson(Storage::settingsPath(), root);
 }
 
@@ -228,6 +246,9 @@ void MoonskyApp::saveDrafts() {
         JsonValue texts = JsonValue::makeArray();
         for (const auto& t : d.threadTexts) texts.push(t);
         item["texts"] = std::move(texts);
+        JsonValue languages = JsonValue::makeArray();
+        for (const auto& lang : d.langs) languages.push(lang);
+        item["langs"] = std::move(languages);
         arr.push(std::move(item));
     }
     root["drafts"] = std::move(arr);
@@ -289,6 +310,24 @@ void MoonskyApp::rebuildHomeFeeds() {
 
 void MoonskyApp::onLoginSuccess(const Session& s) {
     uiSession_ = s;
+    userPrefs_ = {};
+    userPreferencesReady_ = false;
+    activeHomeFeedIdx_ = 0;
+    clearHomePosts();
+    homeCursor_.clear();
+    notifications_.clear();
+    convos_.clear();
+    bookmarks_.clear();
+    unreadNotifCount_ = unreadChatCount_ = 0;
+    notificationPrefs_ = {};
+    notificationPrefsBusy_ = false;
+    chatPrivacy_.clear();
+    activityPrivacy_.clear();
+    loggedOutLimit_.reset();
+    appPasswordNames_.clear();
+    newAppPassword_.clear();
+    privacyPrefsBusy_ = false;
+    appPasswordsBusy_ = false;
     activeTab_ = MainTab::Home;
     navIndicator_.snap(0.0f);
     resetToScreen(AppScreen::MainTabs);
@@ -302,6 +341,18 @@ void MoonskyApp::onLoginSuccess(const Session& s) {
     profilePosts_.clear();
     ++profileRequestGen_;
     pollUnreadCounts();
+}
+
+void MoonskyApp::rememberSession(const Session& session) {
+    if (!session.isValid()) return;
+    for (auto& account : accounts_) account.active = false;
+    auto account = std::find_if(accounts_.begin(), accounts_.end(),
+        [&](const Session& existing) { return existing.did == session.did; });
+    Session active = session;
+    active.active = true;
+    if (account == accounts_.end()) accounts_.push_back(std::move(active));
+    else *account = std::move(active);
+    saveAccounts();
 }
 
 void MoonskyApp::performLogin() {
@@ -325,6 +376,7 @@ void MoonskyApp::performLogin() {
             if (ok) {
                 loginPass_.clear();
                 login2fa_.clear();
+                rememberSession(s);
                 onLoginSuccess(s);
             } else if (err.find("AuthFactorTokenRequired") != std::string::npos) {
                 // Automatically advance to dedicated 2FA verification page!
@@ -344,14 +396,9 @@ void MoonskyApp::switchAccount(size_t idx) {
     if (idx >= accounts_.size()) return;
     for (size_t i = 0; i < accounts_.size(); ++i) accounts_[i].active = (i == idx);
     saveAccounts();
-    uiSession_ = accounts_[idx];
-    client_.setSession(accounts_[idx]);
-    clearHomePosts();
-    homeCursor_.clear();
-    notifications_.clear();
-    convos_.clear();
-    bookmarks_.clear();
-    onLoginSuccess(accounts_[idx]);
+    Session session = accounts_[idx];
+    worker_.enqueue([this, session] { client_.setSession(session); });
+    onLoginSuccess(session);
 }
 
 void MoonskyApp::signOutCurrent() {
@@ -378,12 +425,16 @@ void MoonskyApp::signOutCurrent() {
 // =========================================================================
 
 void MoonskyApp::fetchUserPreferences() {
-    worker_.enqueue([this]() {
+    auto did = uiSession_.did;
+    worker_.enqueue([this, did]() {
+        if (client_.session().did != did) return;
         UserPreferences p;
         std::string err;
         if (client_.getPreferences(p, err)) {
-            worker_.postToMain([this, p = std::move(p)]() {
-                userPrefs_ = p;
+            worker_.postToMain([this, did, p = std::move(p)]() mutable {
+                if (uiSession_.did != did) return;
+                userPrefs_ = std::move(p);
+                userPreferencesReady_ = true;
                 rebuildHomeFeeds();
             });
         }
@@ -392,7 +443,9 @@ void MoonskyApp::fetchUserPreferences() {
 
 void MoonskyApp::pushUserPreferences() {
     UserPreferences copy = userPrefs_;
-    worker_.enqueue([this, copy]() {
+    auto did = uiSession_.did;
+    worker_.enqueue([this, copy, did]() {
+        if (client_.session().did != did) return;
         std::string err;
         bool ok = client_.putPreferences(copy, err);
         worker_.postToMain([this, ok, err]() {
@@ -450,10 +503,11 @@ void MoonskyApp::fetchHomeFeed(bool append) {
 
 void MoonskyApp::fetchTrendsAndExplore() {
     loading_ = true;
-    worker_.enqueue([this]() {
+    bool showTrending = settings_.showTrendingTopics;
+    worker_.enqueue([this, showTrending]() {
         std::vector<TrendItem> tr;
         std::string err1, err2, cur;
-        client_.getTrends(tr, err1, 15);
+        if (showTrending) client_.getTrends(tr, err1, 15);
         std::vector<FeedGenerator> fgs;
         client_.getSuggestedFeeds(fgs, cur, err2, "", 20);
         auto sugActors = client_.getSuggestions("", 20);
@@ -461,7 +515,7 @@ void MoonskyApp::fetchTrendsAndExplore() {
         worker_.postToMain([this, tr = std::move(tr), fgs = std::move(fgs),
                             sugActors = std::move(sugActors)]() mutable {
             loading_ = false;
-            trends_ = std::move(tr);
+            if (settings_.showTrendingTopics) trends_ = std::move(tr);
             suggestedFeeds_ = std::move(fgs);
             suggestedActors_ = std::move(sugActors.actors);
         });
@@ -725,11 +779,14 @@ void MoonskyApp::openThread(const std::string& uri) {
     pushScreen(AppScreen::Thread);
     loading_ = true;
 
-    worker_.enqueue([this, uri]() {
+    std::string sort = userPrefs_.threadSort;
+    bool prioritizeFollowing = userPrefs_.prioritizeFollowedUsers;
+    worker_.enqueue([this, uri, sort, prioritizeFollowing]() {
         std::vector<ThreadItem> items;
         std::string err;
-        bool ok = client_.getPostThread(uri, items, err, 6);
-        worker_.postToMain([this, ok, items = std::move(items), err]() mutable {
+        bool ok = client_.getPostThread(uri, items, err, 6, sort, prioritizeFollowing);
+        worker_.postToMain([this, uri, ok, items = std::move(items), err]() mutable {
+            if (threadUri_ != uri) return;
             loading_ = false;
             if (!ok) {
                 snackbar_.show(err, true);
@@ -771,7 +828,7 @@ void MoonskyApp::fetchBookmarks(bool append) {
 
 void MoonskyApp::fetchMyLists() {
     loading_ = true;
-    std::string me = client_.session().did;
+    std::string me = uiSession_.did;
     worker_.enqueue([this, me]() {
         std::vector<GraphList> lists;
         std::string err;
@@ -872,8 +929,10 @@ void MoonskyApp::fetchActorList(bool append) {
 }
 
 void MoonskyApp::pollUnreadCounts() {
-    if (!client_.isLoggedIn()) return;
-    worker_.enqueue([this]() {
+    if (!uiSession_.isValid()) return;
+    auto did = uiSession_.did;
+    worker_.enqueue([this, did]() {
+        if (client_.session().did != did) return;
         int64_t nCnt = client_.getUnreadNotificationCount();
         std::vector<ChatConvo> convs;
         std::string cur, err;
@@ -881,7 +940,8 @@ void MoonskyApp::pollUnreadCounts() {
         if (client_.listConvos(convs, cur, err, "accepted", "", 20)) {
             for (const auto& c : convs) cCnt += static_cast<int>(c.unreadCount);
         }
-        worker_.postToMain([this, nCnt, cCnt]() {
+        worker_.postToMain([this, did, nCnt, cCnt]() {
+            if (uiSession_.did != did) return;
             unreadNotifCount_ = static_cast<int>(nCnt);
             unreadChatCount_ = cCnt;
         });
@@ -1054,6 +1114,11 @@ void MoonskyApp::toggleFollow(ActorProfile& actor) {
 }
 
 void MoonskyApp::publishCurrentDraft() {
+    if (settings_.requireAltText && std::any_of(draft_.images.begin(), draft_.images.end(),
+        [](const LocalImageAttachment& image) { return image.alt.find_first_not_of(" \t\r\n") == std::string::npos; })) {
+        snackbar_.show("Add alt text to every attached image before posting", true);
+        return;
+    }
     ComposeDraft copy = draft_;
     loading_ = true;
     worker_.enqueue([this, copy]() {
@@ -1079,6 +1144,7 @@ void MoonskyApp::publishCurrentDraft() {
 
 void MoonskyApp::openNewPostComposer() {
     draft_ = ComposeDraft{};
+    draft_.langs = {settings_.postLanguage};
     draft_.threadTexts.push_back("");
     composerPostIdx_ = 0;
     composerSel_ = 0;
@@ -1089,6 +1155,7 @@ void MoonskyApp::openNewPostComposer() {
 
 void MoonskyApp::openReplyComposer(const PostView& target) {
     draft_ = ComposeDraft{};
+    draft_.langs = {settings_.postLanguage};
     draft_.threadTexts.push_back("");
     draft_.replyRoot = target.replyRoot.empty() ? StrongRef{target.uri, target.cid} : target.replyRoot;
     draft_.replyParent = StrongRef{target.uri, target.cid};
@@ -1101,6 +1168,7 @@ void MoonskyApp::openReplyComposer(const PostView& target) {
 
 void MoonskyApp::openQuoteComposer(const PostView& target) {
     draft_ = ComposeDraft{};
+    draft_.langs = {settings_.postLanguage};
     draft_.threadTexts.push_back("");
     draft_.quoteRef = StrongRef{target.uri, target.cid};
     draft_.quoteAuthorHandle = target.author.handle;
@@ -1158,15 +1226,29 @@ void MoonskyApp::refreshSdPicker() {
 }
 
 std::string MoonskyApp::moderationWarningFor(const PostView& p) const {
-    auto dec = ModerationEngine::evaluatePost(p, userPrefs_, uiSession_.did);
+    auto dec = ModerationEngine::evaluatePost(p, userPrefs_, uiSession_.did, 0,
+                                               settings_.showAdultContentWarnings);
     return dec.warnPost ? dec.reasonLabel : "";
 }
 
 bool MoonskyApp::shouldFilterPost(const PostView& p) const {
     auto dec = ModerationEngine::evaluatePost(p, userPrefs_, uiSession_.did);
     if (dec.filterOut) return true;
+    if (!settings_.contentLanguage.empty() && !p.langs.empty()) {
+        const std::string& preferred = settings_.contentLanguage;
+        auto matches = [&](const std::string& lang) {
+            if (lang.size() < preferred.size() ||
+                (lang.size() > preferred.size() && lang[preferred.size()] != '-')) return false;
+            return std::equal(preferred.begin(), preferred.end(), lang.begin(),
+                [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+        };
+        if (std::none_of(p.langs.begin(), p.langs.end(), matches)) return true;
+    }
     if (activeHomeFeedIdx_ == 0) {
         if (userPrefs_.hideReplies && p.isReply()) return true;
+        if (userPrefs_.hideRepliesByUnfollowed && p.isReply() &&
+            !p.replyParentFollowed && p.replyParentAuthorHandle != uiSession_.handle &&
+            p.author.did != uiSession_.did) return true;
         if (userPrefs_.hideReposts && !p.repostedByName.empty()) return true;
         if (userPrefs_.hideQuotePosts && p.quote.present) return true;
     }
@@ -1183,7 +1265,11 @@ void MoonskyApp::switchMainTab(MainTab tab) {
     navIndicator_.setTarget(static_cast<float>(tab));
     topShowcaseScroll_ = 0.0f;
 
-    if (tab == MainTab::Explore && trends_.empty()) fetchTrendsAndExplore();
+    if (tab == MainTab::Explore &&
+        (settings_.showTrendingTopics ? trends_.empty() : suggestedActors_.empty() && suggestedFeeds_.empty())) {
+        if (!settings_.showTrendingTopics && exploreSubTab_ == 0) exploreSubTab_ = 3;
+        fetchTrendsAndExplore();
+    }
     else if (tab == MainTab::Chat && convos_.empty()) fetchConvos();
     else if (tab == MainTab::Notifications && notifications_.empty()) fetchNotifications(false);
     else if (tab == MainTab::Profile) {
@@ -1223,8 +1309,6 @@ void MoonskyApp::handleMainNavInput(const InputState& in) {
 void MoonskyApp::update(float dt) {
     elapsedSec_ += dt;
     worker_.pumpMainThread(16);
-    imageWorker_.pumpMainThread(12);
-    imageCache_.update(dt);
     videoPlayer_.update(dt);
     loader_.update(dt);
     snackbar_.update(dt);
@@ -1238,7 +1322,7 @@ void MoonskyApp::update(float dt) {
     modalSlide_.update(dt);
 
     // Periodic background polling for unread notifications & DMs every 45s
-    if (client_.isLoggedIn()) {
+    if (uiSession_.isValid()) {
         pollTimer_ += dt;
         if (pollTimer_ >= 45.0f) {
             pollTimer_ = 0.0f;
@@ -1378,7 +1462,8 @@ void MoonskyApp::renderBottomScreen() {
             C2D_ViewReset();
 #endif
             M3EComponents::drawNavBar(renderer_, theme_, activeTab_, navIndicator_.value(),
-                                      unreadNotifCount_, unreadChatCount_);
+                                      settings_.showNotificationBadges ? unreadNotifCount_ : 0,
+                                      settings_.showNotificationBadges ? unreadChatCount_ : 0);
             break;
         case AppScreen::Thread: renderThreadBottom(); break;
         case AppScreen::UserProfile: renderProfileBottom(); break;
@@ -1416,6 +1501,9 @@ bool MoonskyApp::tick() {
     if (!running_) return false;
 
     renderer_.beginFrame();
+    // Uploads can evict textures that were submitted in the previous frame.
+    imageWorker_.pumpMainThread(12);
+    imageCache_.update(dt);
     renderTopScreen();
     renderBottomScreen();
     renderer_.endFrame();

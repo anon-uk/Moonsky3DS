@@ -1,33 +1,44 @@
 #include "ui/emoji.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <string_view>
 
 namespace moonsky {
 
 namespace {
 
+constexpr uint32_t kEmojiAtlasBase = 0xE000;
+constexpr uint32_t kEmojiAtlasCapacity = 1024;
+
+struct EmojiAtlasEntry {
+    uint32_t first;
+    const char* suffix;
+    uint16_t index;
+};
+
+#include "ui/emoji_atlas.inc"
+
 uint32_t decodeUtf8(const std::string& s, size_t& i) {
     unsigned char c0 = static_cast<unsigned char>(s[i]);
     if (c0 < 0x80) { ++i; return c0; }
-    if ((c0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
-        uint32_t cp = ((c0 & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
-        i += 2;
-        return cp;
-    }
-    if ((c0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
-        uint32_t cp = ((c0 & 0x0F) << 12) |
-                      ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
-                      (static_cast<unsigned char>(s[i + 2]) & 0x3F);
-        i += 3;
-        return cp;
-    }
-    if ((c0 & 0xF8) == 0xF0 && i + 3 < s.size()) {
-        uint32_t cp = ((c0 & 0x07) << 18) |
-                      ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
-                      ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
-                      (static_cast<unsigned char>(s[i + 3]) & 0x3F);
-        i += 4;
-        return cp;
+    unsigned int length = c0 >= 0xF0 ? 4 : c0 >= 0xE0 ? 3 : 2;
+    if (c0 >= 0xC2 && c0 <= 0xF4 && length <= s.size() - i) {
+        uint32_t cp = c0 & (0x7F >> length);
+        for (unsigned int n = 1; n < length; ++n) {
+            unsigned char ch = static_cast<unsigned char>(s[i + n]);
+            if ((ch & 0xC0) != 0x80) {
+                ++i;
+                return 0xFFFD;
+            }
+            cp = (cp << 6) | (ch & 0x3F);
+        }
+        if ((length == 2 || cp >= 0x800) && (length != 4 || cp >= 0x10000) &&
+            !(cp >= 0xD800 && cp <= 0xDFFF) && cp <= 0x10FFFF) {
+            i += length;
+            return cp;
+        }
     }
     ++i;
     return 0xFFFD;
@@ -50,7 +61,7 @@ const char* mapEmojiOrSymbol(uint32_t cp) {
     // Punctuation & typographic symbols often missing/tofu on 3DS system font
     switch (cp) {
         case 0x00A0: return " ";
-        case 0x200B: case 0x200C: case 0x200D: case 0x2060:
+        case 0x200B: case 0x200C: case 0x200D: case 0x200E: case 0x200F: case 0x2060:
         case 0xFE0E: case 0xFE0F: case 0xFEFF: return ""; // invisible joiners/VS
         case 0x2010: case 0x2011: case 0x2012: case 0x2013:
         case 0x2014: case 0x2015: case 0x2212: return "-";
@@ -170,7 +181,21 @@ const char* mapEmojiOrSymbol(uint32_t cp) {
 
 } // namespace
 
-std::string sanitizeFor3dsFont(const std::string& utf8) {
+int emojiAtlasIndexAt(const std::string& text, size_t offset) {
+    if (offset >= text.size() || text.size() - offset < 3 ||
+        static_cast<unsigned char>(text[offset]) != 0xEE) return -1;
+    uint32_t cp = decodeUtf8(text, offset);
+    if (cp >= kEmojiAtlasBase && cp < kEmojiAtlasBase + kEmojiAtlasCapacity) {
+        return static_cast<int>(cp - kEmojiAtlasBase);
+    }
+    return -1;
+}
+
+bool emojiAtlasIsMonochrome(int index) {
+    return index >= static_cast<int>(kFirstMonochromeEmoji);
+}
+
+std::string sanitizeFor3dsFont(const std::string& utf8, bool useEmojiAtlas) {
     if (utf8.empty()) return utf8;
 
     // Fast path: pure ASCII needs zero allocation or decoding!
@@ -188,24 +213,43 @@ std::string sanitizeFor3dsFont(const std::string& utf8) {
     size_t i = 0;
     while (i < utf8.size()) {
         uint32_t cp = decodeUtf8(utf8, i);
+        if (useEmojiAtlas && cp >= 0x80) {
+            auto glyph = std::lower_bound(std::begin(kEmojiGlyphs), std::end(kEmojiGlyphs), cp,
+                [](const EmojiAtlasEntry& entry, uint32_t codePoint) { return entry.first < codePoint; });
+            bool matched = false;
+            for (; glyph != std::end(kEmojiGlyphs) && glyph->first == cp; ++glyph) {
+                std::string_view suffix(glyph->suffix);
+                if (std::string_view(utf8).substr(i, suffix.size()) != suffix) continue;
+                encodeUtf8(out, kEmojiAtlasBase + glyph->index);
+                i += suffix.size();
+                matched = true;
+                break;
+            }
+            if (matched) continue;
+        }
         // Regional indicator flag letters -> ASCII A..Z (thread-safe!)
         if (cp >= 0x1F1E6 && cp <= 0x1F1FF) {
             out.push_back(static_cast<char>('A' + (cp - 0x1F1E6)));
             continue;
         }
         // Mathematical alphanumeric bold/italic Unicode letters -> ASCII (thread-safe!)
-        if (cp >= 0x1D400 && cp <= 0x1D7FF) {
-            if (cp <= 0x1D6A3) {
-                uint32_t mod = (cp - 0x1D400) % 52;
-                out.push_back((mod < 26) ? static_cast<char>('A' + mod) : static_cast<char>('a' + (mod - 26)));
-            }
+        if (cp >= 0x1D400 && cp <= 0x1D6A3) {
+            uint32_t mod = (cp - 0x1D400) % 52;
+            out.push_back(static_cast<char>(mod < 26 ? 'A' + mod : 'a' + (mod - 26)));
+            continue;
+        }
+        if (cp >= 0x1D7CE && cp <= 0x1D7FF) {
+            out.push_back(static_cast<char>('0' + (cp - 0x1D7CE) % 10));
             continue;
         }
         const char* mapped = mapEmojiOrSymbol(cp);
         if (mapped != nullptr) {
             out += mapped;
-        } else if (cp <= 0xFFFF) {
+        } else if (cp <= 0xFFFF && cp != 0xFFFD &&
+                   !(cp >= kEmojiAtlasBase && cp < kEmojiAtlasBase + kEmojiAtlasCapacity)) {
             encodeUtf8(out, cp);
+        } else {
+            out.push_back('?');
         }
     }
     return out;

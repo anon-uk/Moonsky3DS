@@ -111,7 +111,7 @@ public:
     static float drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3EColorScheme& theme,
                                      const PostView& post, float scrollY,
                                      float likePopScale, float repostPopScale,
-                                     const std::string& modWarning);
+                                     const std::string& modWarning, bool showExternalPreviews = true);
 
     // Snackbar overlay
     static void drawSnackbar(Renderer& r, const M3EColorScheme& theme,

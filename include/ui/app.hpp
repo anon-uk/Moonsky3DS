@@ -15,6 +15,8 @@
 #include "ui/video_player.hpp"
 
 #include <atomic>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,17 @@ struct AppSettings {
     BlueAccent accent = BlueAccent::BlueskyAzure;
     MotionScheme motionScheme = MotionScheme::Expressive;
     bool wideTopScreen = true; // 800px wide mode on New 3DS top screen
+    bool showAdultContentWarnings = true;
+    bool showExternalPreviews = true;
+    bool showTrendingTopics = true;
+    bool showNotificationBadges = true;
+    std::string postLanguage = "en";
+    std::string contentLanguage;
+    bool largePostText = false;
+    bool largerAltBadges = false;
+    bool requireAltText = false;
+    bool animateGifs = true;
+    bool threadTreeView = true;
 };
 
 struct FeedTabEntry {
@@ -123,6 +136,7 @@ private:
     // Multi-account persistence
     std::vector<Session> accounts_;
     UserPreferences userPrefs_;
+    bool userPreferencesReady_ = false;
     std::vector<ComposeDraft> savedDrafts_;
     int unreadNotifCount_ = 0;
     int unreadChatCount_ = 0;
@@ -274,6 +288,25 @@ private:
     std::string settingsCacheSize_ = "Calculating...";
     bool settingsCacheScanPending_ = false;
     bool settingsCacheClearing_ = false;
+    enum class SettingsPage {
+        Main, Account, Privacy, Notifications, Moderation, Content, Following,
+        Threads, Feeds, Appearance, Accessibility, Languages, About, Help, AppPasswords
+    };
+    struct SettingsRow {
+        std::string label;
+        std::function<void()> activate;
+    };
+    SettingsPage settingsPage_ = SettingsPage::Main;
+    JsonValue notificationPrefs_;
+    std::string notificationPrefKey_;
+    std::string chatPrivacy_;
+    std::string activityPrivacy_;
+    std::optional<bool> loggedOutLimit_;
+    std::vector<std::string> appPasswordNames_;
+    std::string newAppPassword_;
+    bool notificationPrefsBusy_ = false;
+    bool privacyPrefsBusy_ = false;
+    bool appPasswordsBusy_ = false;
 
     // ---- Persistence & Bootstrap ----
     void loadLocalState();
@@ -285,6 +318,7 @@ private:
 
     // ---- Async API Operations ----
     void onLoginSuccess(const Session& s);
+    void rememberSession(const Session& s);
     void performLogin();
     void switchAccount(size_t idx);
     void signOutCurrent();
@@ -436,6 +470,16 @@ private:
 
     void refreshSettingsCacheSize();
     void clearSettingsImageCache();
+    void openSettingsPage(SettingsPage page);
+    std::vector<SettingsRow> settingsRows();
+    const char* settingsPageName() const;
+    void loadNotificationSettings();
+    void changeNotificationSetting(const char* field);
+    void loadPrivacySettings();
+    void changePrivacySetting(bool chat);
+    void toggleLoggedOutVisibility();
+    void loadAppPasswords();
+    void changeAppPassword(bool allowMessages, const std::string& revoke = {});
     void updateSettings(float dt, const InputState& in);
     void renderSettingsTop();
     void renderSettingsBottom();

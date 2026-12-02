@@ -71,7 +71,7 @@ public:
     bool getPostThread(const std::string& uri,
                        std::vector<ThreadItem>& out,
                        std::string& errorOut,
-                       int depth = 6);
+                       int depth = 6, const std::string& sort = "top", bool prioritizeFollowing = false);
     PagedActors getLikes(const std::string& uri, const std::string& cursor = "", int limit = 30);
     PagedActors getRepostedBy(const std::string& uri, const std::string& cursor = "", int limit = 30);
     PagedPosts getQuotes(const std::string& uri, const std::string& cursor = "", int limit = 30);
@@ -180,6 +180,16 @@ public:
     // ---- Preferences, Labelers & Reporting ----
     bool getPreferences(UserPreferences& out, std::string& errorOut);
     bool putPreferences(const UserPreferences& prefs, std::string& errorOut);
+    bool getNotificationPreferences(JsonValue& out, std::string& errorOut);
+    bool setNotificationPreference(const std::string& key, const JsonValue& pref,
+                                   JsonValue& out, std::string& errorOut);
+    bool getPrivacyPreference(bool chat, std::string& value, std::string& errorOut);
+    bool setActivitySubscriptions(const std::string& value, std::string& errorOut);
+    bool getLoggedOutVisibility(bool& limited, std::string& errorOut);
+    bool setLoggedOutVisibility(bool limited, std::string& errorOut);
+    bool listAppPasswords(std::vector<std::string>& names, std::string& errorOut);
+    bool createAppPassword(const std::string& name, bool allowMessages, std::string& password, std::string& errorOut);
+    bool revokeAppPassword(const std::string& name, std::string& errorOut);
     bool getLabelers(const std::vector<std::string>& dids, std::vector<LabelerService>& out, std::string& errorOut);
     bool createReport(const std::string& reasonType,
                       const std::string& reasonText,
@@ -201,8 +211,10 @@ private:
     Session session_;
     std::function<void(const Session&)> onSessionUpdated_;
     JsonValue rawPreferencesArray_; // Preserves unknown preference objects when round-tripping putPreferences
+    std::string rawPreferencesOwner_;
 
     std::string baseUrl() const;
+    bool readOwnProfileRecord(JsonValue& record, std::string& errorOut);
     std::map<std::string, std::string> authHeaders(bool chatProxy = false, bool useRefreshJwt = false) const;
 
     bool xrpcGet(const std::string& nsid,

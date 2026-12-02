@@ -13,6 +13,16 @@ namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kZ = 0.5f;
 constexpr size_t kWrapCacheSize = 128;
+constexpr float kEmojiAdvance = 26.0f;
+
+size_t findAtlasGlyph(const std::string& text, size_t pos, int& index) {
+    while ((pos = text.find('\xEE', pos)) != std::string::npos) {
+        index = emojiAtlasIndexAt(text, pos);
+        if (index >= 0) return pos;
+        ++pos;
+    }
+    return std::string::npos;
+}
 
 uint64_t fnv1a64(const std::string& s) {
     uint64_t h = 14695981039346656037ULL;
@@ -39,6 +49,7 @@ bool Renderer::init() {
     botTarget_ = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     textBuf_ = C2D_TextBufNew(16384);
     measureBuf_ = C2D_TextBufNew(512);
+    emojiAtlas_ = C2D_SpriteSheetLoad("romfs:/emoji.t3x");
     return topTarget_ != nullptr && botTarget_ != nullptr && textBuf_ != nullptr && measureBuf_ != nullptr;
 #else
     return true;
@@ -67,6 +78,10 @@ void Renderer::setWideMode(bool enable) {
 
 void Renderer::shutdown() {
 #ifdef __3DS__
+    if (emojiAtlas_) {
+        C2D_SpriteSheetFree(emojiAtlas_);
+        emojiAtlas_ = nullptr;
+    }
     if (measureBuf_) {
         C2D_TextBufDelete(measureBuf_);
         measureBuf_ = nullptr;
@@ -642,7 +657,15 @@ void Renderer::drawIcon(IconType icon, float cx, float cy, float s, uint32_t col
     }
 }
 
-float Renderer::measureSanitized(const std::string& clean, float scale) {
+std::string Renderer::prepareText(const std::string& text) const {
+#ifdef __3DS__
+    return sanitizeFor3dsFont(text, emojiAtlas_ != nullptr);
+#else
+    return sanitizeFor3dsFont(text);
+#endif
+}
+
+float Renderer::measurePlainText(const std::string& clean, float scale) {
     if (clean.empty()) return 0.0f;
 #ifdef __3DS__
     if (!measureBuf_) return static_cast<float>(clean.size()) * 14.0f * scale;
@@ -657,7 +680,26 @@ float Renderer::measureSanitized(const std::string& clean, float scale) {
 #endif
 }
 
-void Renderer::drawSanitized(const std::string& clean, float x, float y, float scale, uint32_t color,
+float Renderer::measureSanitized(const std::string& clean, float scale) {
+    int index;
+    if (findAtlasGlyph(clean, 0, index) == std::string::npos) return measurePlainText(clean, scale);
+    size_t newline = clean.find('\n');
+    if (newline != std::string::npos) {
+        return std::max(measureSanitized(clean.substr(0, newline), scale),
+                        measureSanitized(clean.substr(newline + 1), scale));
+    }
+    float width = 0.0f;
+    size_t pos = 0;
+    size_t glyph;
+    while ((glyph = findAtlasGlyph(clean, pos, index)) != std::string::npos) {
+        if (glyph > pos) width += measurePlainText(clean.substr(pos, glyph - pos), scale);
+        width += kEmojiAdvance * scale;
+        pos = glyph + 3;
+    }
+    return width + measurePlainText(clean.substr(pos), scale);
+}
+
+void Renderer::drawPlainText(const std::string& clean, float x, float y, float scale, uint32_t color,
                              bool emphasized, bool centered, bool rightAlign) {
     if (clean.empty() || ((color >> 24) & 0xFF) == 0) return;
 #ifdef __3DS__
@@ -676,21 +718,73 @@ void Renderer::drawSanitized(const std::string& clean, float x, float y, float s
 #endif
 }
 
+void Renderer::drawSanitized(const std::string& clean, float x, float y, float scale, uint32_t color,
+                             bool emphasized, bool centered, bool rightAlign) {
+#ifdef __3DS__
+    int index;
+    size_t glyph = findAtlasGlyph(clean, 0, index);
+    if (emojiAtlas_ && glyph != std::string::npos) {
+        size_t lineStart = 0, newline;
+        if (clean.find('\n') != std::string::npos) {
+            do {
+                newline = clean.find('\n', lineStart);
+                drawSanitized(clean.substr(lineStart, newline - lineStart), x, y, scale, color,
+                              emphasized, centered, rightAlign);
+                y += 29.0f * scale;
+                lineStart = newline + 1;
+            } while (newline != std::string::npos);
+            return;
+        }
+        if (centered || rightAlign) {
+            x -= measureSanitized(clean, scale) * (centered ? 0.5f : 1.0f);
+        }
+        const auto sheet = C2D_SpriteSheetGetImage(emojiAtlas_, 0);
+        const float size = kEmojiAdvance * scale;
+        const float alpha = static_cast<float>(color >> 24) / 255.0f;
+        size_t pos = 0;
+        do {
+            if (glyph > pos) {
+                const auto run = clean.substr(pos, glyph - pos);
+                drawPlainText(run, x, y, scale, color, emphasized, false, false);
+                x += measurePlainText(run, scale);
+            }
+            constexpr float kCells = 32.0f;
+            const float left = (index % 32) / kCells;
+            const float top = 1.0f - (index / 32) / kCells;
+            const Tex3DS_SubTexture sub{16, 16, left, top, left + 1.0f / kCells, top - 1.0f / kCells};
+            const C2D_Image image{sheet.tex, &sub};
+            if (emojiAtlasIsMonochrome(index)) {
+                C2D_ImageTint tint;
+                C2D_PlainImageTint(&tint, color, 1.0f);
+                C2D_DrawImageAt(image, x, y + scale, kZ, &tint, size / 16.0f, size / 16.0f);
+            } else {
+                drawTexture(image, x, y + scale, size, size, alpha);
+            }
+            x += size;
+            pos = glyph + 3;
+        } while ((glyph = findAtlasGlyph(clean, pos, index)) != std::string::npos);
+        drawPlainText(clean.substr(pos), x, y, scale, color, emphasized, false, false);
+        return;
+    }
+#endif
+    drawPlainText(clean, x, y, scale, color, emphasized, centered, rightAlign);
+}
+
 float Renderer::measureText(const std::string& text, float scale) {
     if (text.empty()) return 0.0f;
-    return measureSanitized(sanitizeFor3dsFont(text), scale);
+    return measureSanitized(prepareText(text), scale);
 }
 
 void Renderer::drawText(const std::string& text, float x, float y, float scale, uint32_t color,
                         bool emphasized, bool centered, bool rightAlign) {
     if (text.empty() || ((color >> 24) & 0xFF) == 0) return;
-    drawSanitized(sanitizeFor3dsFont(text), x, y, scale, color, emphasized, centered, rightAlign);
+    drawSanitized(prepareText(text), x, y, scale, color, emphasized, centered, rightAlign);
 }
 
 void Renderer::drawTextTruncated(const std::string& text, float x, float y, float maxW,
                                  float scale, uint32_t color, bool emphasized) {
     if (text.empty() || maxW <= 4.0f) return;
-    std::string clean = sanitizeFor3dsFont(text);
+    std::string clean = prepareText(text);
     if (measureSanitized(clean, scale) <= maxW) {
         drawSanitized(clean, x, y, scale, color, emphasized, false, false);
         return;
@@ -730,7 +824,7 @@ const std::vector<std::string>& Renderer::getWrappedLines(const std::string& tex
     }
 
     // Cache miss -> sanitize once and wrap words into lines
-    std::string clean = sanitizeFor3dsFont(text);
+    std::string clean = prepareText(text);
     std::vector<std::string> lines;
     size_t pos = 0;
     while (pos <= clean.size()) {

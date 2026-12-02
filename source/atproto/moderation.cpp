@@ -82,7 +82,8 @@ bool ModerationEngine::matchesMutedWord(const PostView& post,
 ModerationDecision ModerationEngine::evaluatePost(const PostView& post,
                                                   const UserPreferences& prefs,
                                                   const std::string& viewerDid,
-                                                  int64_t nowEpoch) {
+                                                  int64_t nowEpoch,
+                                                  bool showAdultWarnings) {
     ModerationDecision dec;
 
     // 1) Hidden posts list
@@ -139,7 +140,7 @@ ModerationDecision ModerationEngine::evaluatePost(const PostView& post,
             }
         }
 
-        bool isAdultLabel = (lbl.val == "porn" || lbl.val == "sexual" || lbl.val == "nudity");
+        bool isAdultLabel = (lbl.val == "porn" || lbl.val == "sexual" || lbl.val == "nudity" || lbl.val == "nsfw");
         if (vis.empty()) {
             if (isAdultLabel && !prefs.adultContentEnabled) {
                 vis = "hide";
@@ -155,6 +156,7 @@ ModerationDecision ModerationEngine::evaluatePost(const PostView& post,
             dec.reasonLabel = labelDisplayName(lbl.val);
             return dec;
         } else if (vis == "warn") {
+            if (isAdultLabel && prefs.adultContentEnabled && !showAdultWarnings) continue;
             dec.warnPost = true;
             dec.blurMedia = true;
             if (dec.reasonLabel.empty()) dec.reasonLabel = labelDisplayName(lbl.val);

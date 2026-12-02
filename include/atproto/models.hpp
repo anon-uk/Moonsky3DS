@@ -140,6 +140,7 @@ struct PostView {
     // Reply context
     StrongRef replyRoot;
     StrongRef replyParent;
+    bool replyParentFollowed = false;
     std::string replyParentAuthorHandle;
 
     // Feed reason

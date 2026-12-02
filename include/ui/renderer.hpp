@@ -74,6 +74,10 @@ public:
     static constexpr float kBotH = 240.0f;
 
     bool init();
+    void setLargePostText(bool enabled) { largePostText_ = enabled; }
+    float postTextScale(float size) const { return largePostText_ ? size * 1.17f : size; }
+    void setLargerAltBadges(bool enabled) { largerAltBadges_ = enabled; }
+    float altBadgeScale() const { return largerAltBadges_ ? 1.35f : 1.0f; }
     void shutdown();
 
     // New 3DS 800px Wide Mode for razor-sharp top screen rendering
@@ -148,15 +152,21 @@ private:
     float curScreenW_ = kTopW;
     float curScreenH_ = kTopH;
     bool wideMode_ = false;
+    bool largePostText_ = false;
+    bool largerAltBadges_ = false;
     bool onTopScreen_ = false;
     std::vector<Rect> clipStack_;
     std::vector<WrapCacheEntry> wrapCache_;
     size_t wrapCacheCursor_ = 0;
 
     void applyCurrentClip();
+    std::string prepareText(const std::string& text) const;
     const std::vector<std::string>& getWrappedLines(const std::string& text, float maxW, float scale, int maxLines);
     float measureSanitized(const std::string& clean, float scale);
+    float measurePlainText(const std::string& clean, float scale);
     void drawSanitized(const std::string& clean, float x, float y, float scale, uint32_t color,
+                       bool emphasized, bool centered, bool rightAlign);
+    void drawPlainText(const std::string& clean, float x, float y, float scale, uint32_t color,
                        bool emphasized, bool centered, bool rightAlign);
 
 #ifdef __3DS__
@@ -164,6 +174,7 @@ private:
     C3D_RenderTarget* botTarget_ = nullptr;
     C2D_TextBuf textBuf_ = nullptr;
     C2D_TextBuf measureBuf_ = nullptr;
+    C2D_SpriteSheet emojiAtlas_ = nullptr;
 #endif
 };
 

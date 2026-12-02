@@ -1,6 +1,7 @@
 #include "ui/image_cache.hpp"
 #include "core/http_client.hpp"
 #include "core/storage.hpp"
+#include "core/time_util.hpp"
 #include "ui/emoji.hpp"
 
 #include <algorithm>
@@ -10,17 +11,28 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <string_view>
 
 #ifdef __3DS__
 #include <csetjmp>
 #include <gif_lib.h>
 #include <jpeglib.h>
 #include <png.h>
+#include "src/webp/decode.h"
 #endif
 
 namespace moonsky {
 
 namespace {
+
+constexpr uint64_t kImageRetryDelayMs = 30000;
+constexpr size_t kMaxImageBytes = 4 * 1024 * 1024;
+constexpr size_t kImageTextureBudget = 16 * 1024 * 1024;
+
+bool isWebp(const std::vector<uint8_t>& raw) {
+    return raw.size() >= 12 && std::memcmp(raw.data(), "RIFF", 4) == 0 &&
+           std::memcmp(raw.data() + 8, "WEBP", 4) == 0;
+}
 
 int nextPow2(int v) {
     int p = 8;
@@ -97,6 +109,30 @@ struct PngMemReader {
     size_t offset;
 };
 
+bool decodeWebpRgba(const std::vector<uint8_t>& raw, int maxDim, bool circularMask,
+                    std::vector<uint8_t>& rgba, int& w, int& h) {
+    WebPDecoderConfig cfg{};
+    if (!WebPInitDecoderConfig(&cfg) ||
+        WebPGetFeatures(raw.data(), raw.size(), &cfg.input) != VP8_STATUS_OK ||
+        cfg.input.has_animation || cfg.input.width > 4096 || cfg.input.height > 4096) return false;
+
+    const int longest = std::max(cfg.input.width, cfg.input.height);
+    const int target = circularMask ? std::min(cfg.input.width, cfg.input.height) : longest;
+    const float scale = std::min(1.0f, static_cast<float>(std::clamp(maxDim, 1, 512)) / target);
+    w = std::max(1, static_cast<int>(std::round(cfg.input.width * scale)));
+    h = std::max(1, static_cast<int>(std::round(cfg.input.height * scale)));
+    cfg.options.use_scaling = w != cfg.input.width || h != cfg.input.height;
+    cfg.options.scaled_width = w;
+    cfg.options.scaled_height = h;
+    rgba.resize(static_cast<size_t>(w) * h * 4);
+    cfg.output.colorspace = MODE_RGBA;
+    cfg.output.is_external_memory = 1;
+    cfg.output.u.RGBA = {rgba.data(), w * 4, rgba.size()};
+    const auto result = WebPDecode(raw.data(), raw.size(), &cfg);
+    WebPFreeDecBuffer(&cfg.output);
+    return result == VP8_STATUS_OK;
+}
+
 void pngReadFn(png_structp pngPtr, png_bytep out, png_size_t len) {
     auto* r = static_cast<PngMemReader*>(png_get_io_ptr(pngPtr));
     if (!r || r->offset + len > r->size) {
@@ -146,7 +182,7 @@ bool decodePngRgba(const uint8_t* data, size_t size, std::vector<uint8_t>& rgba,
     png_read_update_info(png, info);
 
     rgba.resize(static_cast<size_t>(w) * h * 4);
-    std::vector<png_bytep> rows(static_cast<size_t>(h));
+    std::array<png_bytep, 2048> rows;
     for (int y = 0; y < h; ++y) rows[y] = rgba.data() + static_cast<size_t>(y) * w * 4;
     png_read_image(png, rows.data());
     png_destroy_read_struct(&png, &info, nullptr);
@@ -258,13 +294,17 @@ void resizeAndSwizzle(const std::vector<uint8_t>& srcRgba, int srcW, int srcH,
                       int maxDim, bool circularMask,
                       int& outImgW, int& outImgH, int& outTexW, int& outTexH,
                       std::vector<uint32_t>& outTiled) {
+    const int sampleW = circularMask ? std::min(srcW, srcH) : srcW;
+    const int sampleH = circularMask ? sampleW : srcH;
+    const int left = (srcW - sampleW) / 2;
+    const int top = (srcH - sampleH) / 2;
     float scale = 1.0f;
-    int maxSide = std::max(srcW, srcH);
+    int maxSide = std::max(sampleW, sampleH);
     if (maxSide > maxDim) {
         scale = static_cast<float>(maxDim) / static_cast<float>(maxSide);
     }
-    outImgW = std::max(1, std::min(512, static_cast<int>(std::round(srcW * scale))));
-    outImgH = std::max(1, std::min(512, static_cast<int>(std::round(srcH * scale))));
+    outImgW = std::max(1, std::min(512, static_cast<int>(std::round(sampleW * scale))));
+    outImgH = std::max(1, std::min(512, static_cast<int>(std::round(sampleH * scale))));
     outTexW = nextPow2(outImgW);
     outTexH = nextPow2(outImgH);
 
@@ -276,13 +316,13 @@ void resizeAndSwizzle(const std::vector<uint8_t>& srcRgba, int srcW, int srcH,
     uint32_t tilesPerRow = static_cast<uint32_t>(outTexW) / 8;
     std::array<int, 512> srcColumn;
     for (int x = 0; x < outImgW; ++x) {
-        float sx = (static_cast<float>(x) + 0.5f) * static_cast<float>(srcW) / static_cast<float>(outImgW) - 0.5f;
-        srcColumn[x] = std::clamp(static_cast<int>(std::round(sx)), 0, srcW - 1);
+        float sx = (static_cast<float>(x) + 0.5f) * sampleW / outImgW - 0.5f;
+        srcColumn[x] = left + std::clamp(static_cast<int>(std::round(sx)), 0, sampleW - 1);
     }
 
     for (int y = 0; y < outImgH; ++y) {
-        float sy = (static_cast<float>(y) + 0.5f) * static_cast<float>(srcH) / static_cast<float>(outImgH) - 0.5f;
-        int iy = std::max(0, std::min(srcH - 1, static_cast<int>(std::round(sy))));
+        float sy = (static_cast<float>(y) + 0.5f) * sampleH / outImgH - 0.5f;
+        int iy = top + std::clamp(static_cast<int>(std::round(sy)), 0, sampleH - 1);
 
         // PICA200 tiled textures map row 0 to V=1.0 (subtex.top), so do not flip Y
         uint32_t dstY = static_cast<uint32_t>(y);
@@ -333,6 +373,7 @@ ImageCache::~ImageCache() {
 void ImageCache::freeEntry(CachedImage* e) {
     if (!e) return;
 #ifdef __3DS__
+    if (e->ready) textureBytes_ -= static_cast<size_t>(e->texW) * e->texH * 4 * e->frames.size();
     for (auto& fr : e->frames) {
         C3D_TexDelete(&fr.tex);
     }
@@ -349,88 +390,54 @@ void ImageCache::clearGpuCache() {
     // Pending uploads still own their keys until their main-thread callbacks run.
 }
 
-void ImageCache::evictIfNeeded() {
-    while (map_.size() > maxEntries_ && !lru_.empty()) {
-        std::string oldest = lru_.back();
-        lru_.pop_back();
-        auto it = map_.find(oldest);
-        if (it != map_.end()) {
-            freeEntry(it->second);
-            map_.erase(it);
-        }
-    }
+void ImageCache::evictOldest() {
+    auto it = map_.find(lru_.back());
+    freeEntry(it->second);
+    map_.erase(it);
+    lru_.pop_back();
 }
 
-CachedImage* ImageCache::getOrRequest(const std::string& rawUrl, int maxDim, bool circularMask) {
-    if (rawUrl.empty()) return nullptr;
-    std::string url = normalizeImageUrlFor3ds(rawUrl);
-    std::string key = url + "#" + std::to_string(maxDim) + (circularMask ? "#c" : "#r");
+void ImageCache::evictIfNeeded() {
+    while (map_.size() > maxEntries_) evictOldest();
+}
 
-    auto it = map_.find(key);
-    if (it != map_.end()) {
-        // O(1) LRU promotion (zero allocation!)
-        lru_.splice(lru_.begin(), lru_, it->second->lruIt);
-        return it->second->ready ? it->second : nullptr;
+CachedImage* ImageCache::getOrRequest(const std::string& rawUrl, int maxDim, bool circularMask,
+                                      const std::string& fallbackUrl) {
+    if (rawUrl.empty() && fallbackUrl.empty()) return nullptr;
+    const std::string& original = rawUrl.empty() ? fallbackUrl : rawUrl;
+    std::string url = normalizeImageUrlFor3ds(original);
+    std::string fallback;
+    if (!rawUrl.empty() && !fallbackUrl.empty()) {
+        fallback = normalizeImageUrlFor3ds(fallbackUrl);
+        if (fallbackUrl == original) fallback.clear();
     }
 
-    if (inflight_.count(key) > 0) return nullptr;
-    if (inflight_.size() >= 24) return nullptr;
-    inflight_.insert(key);
-
-    worker_.enqueue([this, url, key, maxDim, circularMask]() {
-        std::vector<uint8_t> raw;
-        std::string diskPath = Storage::cacheKeyForUrl(url);
-        bool haveBytes = Storage::readBinaryFile(diskPath, raw, 4 * 1024 * 1024);
-
-        if (!haveBytes && workerHttp_) {
-            auto resp = workerHttp_->downloadBytes(url, raw, 4 * 1024 * 1024);
-            if (resp.ok() && !raw.empty()) {
-                haveBytes = true;
-                Storage::writeBinaryFile(diskPath, raw);
-            }
+    std::string key = url + "#" + std::to_string(maxDim) + (circularMask ? "#c" : "#r");
+    if (!fallback.empty()) key += "\n" + fallback;
+    auto it = map_.find(key);
+    if (it != map_.end()) {
+        auto* entry = it->second;
+        if (entry->ready || entry->retryAtMs == 0 || monotonicMs() < entry->retryAtMs) {
+            lru_.splice(lru_.begin(), lru_, entry->lruIt);
+            return entry->ready ? entry : nullptr;
         }
+        lru_.erase(entry->lruIt);
+        freeEntry(entry);
+        map_.erase(it);
+    }
 
+    if (inflight_.size() >= 24 || !inflight_.insert(key).second) return nullptr;
+
+    worker_.enqueue([this, original, fallbackUrl, url = std::move(url), fallback = std::move(fallback),
+                     key = std::move(key), maxDim, circularMask]() {
         auto up = std::make_shared<DecodedUpload>();
         up->key = key;
-        up->url = url;
-
-#ifdef __3DS__
-        if (haveBytes && raw.size() >= 6) {
-            if (std::memcmp(raw.data(), "GIF87a", 6) == 0 || std::memcmp(raw.data(), "GIF89a", 6) == 0) {
-                int gifDim = std::min(maxDim, 192);
-                decodeGifFrames(raw.data(), raw.size(),
-                    [&](const std::vector<uint8_t>& rgba, int w, int h, int delayMs) {
-                        DecodedFrame df;
-                        df.delayMs = delayMs;
-                        resizeAndSwizzle(rgba, w, h, gifDim, circularMask,
-                                         up->imgW, up->imgH, up->texW, up->texH, df.tiledAbgr);
-                        up->frames.push_back(std::move(df));
-                    });
-                up->ok = !up->frames.empty();
-            } else {
-                std::vector<uint8_t> rgba;
-                int w = 0, h = 0;
-                bool dec = false;
-                if (raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47) {
-                    dec = decodePngRgba(raw.data(), raw.size(), rgba, w, h);
-                } else if (raw[0] == 0xFF && raw[1] == 0xD8) {
-                    dec = decodeJpegRgba(raw.data(), raw.size(), maxDim, rgba, w, h);
-                } else {
-                    dec = decodeJpegRgba(raw.data(), raw.size(), maxDim, rgba, w, h) ||
-                          decodePngRgba(raw.data(), raw.size(), rgba, w, h);
-                }
-                if (dec) {
-                    DecodedFrame df;
-                    df.delayMs = 0;
-                    resizeAndSwizzle(rgba, w, h, maxDim, circularMask,
-                                     up->imgW, up->imgH, up->texW, up->texH, df.tiledAbgr);
-                    up->frames.push_back(std::move(df));
-                    up->ok = true;
-                }
-            }
+        const std::array<std::string_view, 4> sources{url, original, fallback, fallbackUrl};
+        for (auto source = sources.begin(); source != sources.end(); ++source) {
+            if (source->empty() || std::find(sources.begin(), source, *source) != source) continue;
+            up->url = *source;
+            if (loadDecodedImage(up->url, maxDim, circularMask, *up)) break;
         }
-#endif
-
         worker_.postToMain([this, up]() {
             inflight_.erase(up->key);
             uploadDecoded(std::move(*up));
@@ -438,6 +445,64 @@ CachedImage* ImageCache::getOrRequest(const std::string& rawUrl, int maxDim, boo
     });
 
     return nullptr;
+}
+
+bool ImageCache::loadDecodedImage(const std::string& url, int maxDim, bool circularMask, DecodedUpload& up) {
+    std::vector<uint8_t> raw;
+    std::string path = Storage::cacheKeyForUrl(url);
+    if (Storage::readBinaryFile(path, raw, kMaxImageBytes)) {
+        if (decodeBytes(raw, maxDim, circularMask, up)) return true;
+        // Older builds cached responses before checking whether they could be decoded.
+        std::remove(path.c_str());
+    }
+
+    auto response = workerHttp_->downloadBytes(url, raw, kMaxImageBytes);
+    if (!response.ok()) {
+        up.retryable |= response.statusCode == 0 || response.statusCode == 408 ||
+                        response.statusCode == 429 || response.statusCode >= 500;
+        return false;
+    }
+    if (!decodeBytes(raw, maxDim, circularMask, up)) return false;
+    Storage::writeBinaryFile(path, raw);
+    return true;
+}
+
+bool ImageCache::decodeBytes(const std::vector<uint8_t>& raw, int maxDim, bool circularMask, DecodedUpload& up) {
+#ifdef __3DS__
+    if (raw.size() < 6) return false;
+    if (std::memcmp(raw.data(), "GIF87a", 6) == 0 || std::memcmp(raw.data(), "GIF89a", 6) == 0) {
+        int gifDim = std::min(maxDim, 192);
+        decodeGifFrames(raw.data(), raw.size(),
+            [&](const std::vector<uint8_t>& rgba, int w, int h, int delayMs) {
+                DecodedFrame frame;
+                frame.delayMs = delayMs;
+                resizeAndSwizzle(rgba, w, h, gifDim, circularMask,
+                                 up.imgW, up.imgH, up.texW, up.texH, frame.tiledAbgr);
+                up.frames.push_back(std::move(frame));
+            });
+        return !up.frames.empty();
+    }
+
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+    bool decoded = false;
+    if (raw[0] == 0xFF && raw[1] == 0xD8) {
+        decoded = decodeJpegRgba(raw.data(), raw.size(), maxDim, rgba, w, h);
+    } else if (raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47) {
+        decoded = decodePngRgba(raw.data(), raw.size(), rgba, w, h);
+    } else if (isWebp(raw)) {
+        decoded = decodeWebpRgba(raw, maxDim, circularMask, rgba, w, h);
+    }
+    if (!decoded) return false;
+    DecodedFrame frame;
+    frame.delayMs = 0;
+    resizeAndSwizzle(rgba, w, h, maxDim, circularMask,
+                     up.imgW, up.imgH, up.texW, up.texH, frame.tiledAbgr);
+    up.frames.push_back(std::move(frame));
+    return true;
+#else
+    return false;
+#endif
 }
 
 void ImageCache::uploadDecoded(DecodedUpload&& up) {
@@ -449,17 +514,19 @@ void ImageCache::uploadDecoded(DecodedUpload&& up) {
     entry->origH = up.imgH;
     entry->texW = up.texW;
     entry->texH = up.texH;
+    if (up.retryable) entry->retryAtMs = monotonicMs() + kImageRetryDelayMs;
 
 #ifdef __3DS__
-    if (up.ok && !up.frames.empty()) {
+    if (!up.frames.empty()) {
+        const size_t frameBytes = static_cast<size_t>(up.texW) * up.texH * 4;
+        const size_t requested = frameBytes * up.frames.size();
+        while (!lru_.empty() && textureBytes_ + requested > kImageTextureBudget) evictOldest();
         entry->frames.resize(up.frames.size());
         size_t initCount = 0;
-        bool allOk = true;
         for (size_t i = 0; i < up.frames.size(); ++i) {
             auto& dst = entry->frames[i];
             dst.delayMs = up.frames[i].delayMs;
             if (!C3D_TexInit(&dst.tex, static_cast<u16>(up.texW), static_cast<u16>(up.texH), GPU_RGBA8)) {
-                allOk = false;
                 break;
             }
             initCount = i + 1;
@@ -478,20 +545,21 @@ void ImageCache::uploadDecoded(DecodedUpload&& up) {
             dst.image.tex = &dst.tex;
             dst.image.subtex = &dst.subtex;
         }
-        if (allOk) {
+        if (initCount == 0) {
+            entry->frames.clear();
+            entry->retryAtMs = monotonicMs() + kImageRetryDelayMs;
+        } else {
+            if (initCount < up.frames.size()) {
+                // Keep a still preview when GPU memory cannot hold a full animation.
+                for (size_t k = 1; k < initCount; ++k) C3D_TexDelete(&entry->frames[k].tex);
+                entry->frames.resize(1);
+            }
             entry->ready = true;
+            textureBytes_ += frameBytes * entry->frames.size();
             entry->isAnimated = (entry->frames.size() > 1);
             entry->fadeAlpha = 0.0f;
-        } else {
-            for (size_t k = 0; k < initCount; ++k) C3D_TexDelete(&entry->frames[k].tex);
-            entry->frames.clear();
-            entry->failed = true;
         }
-    } else {
-        entry->failed = true;
     }
-#else
-    entry->failed = !up.ok;
 #endif
 
     lru_.push_front(up.key);
@@ -509,6 +577,11 @@ void ImageCache::update(float dt) {
             e->fadeAlpha = std::min(1.0f, e->fadeAlpha + dt * 6.0f);
         }
         if (e->isAnimated && e->frames.size() > 1) {
+            if (!animateGifs_) {
+                e->currentFrame = 0;
+                e->frameTimerMs = 0.0f;
+                continue;
+            }
             e->frameTimerMs += dtMs;
             int delay = std::max(30, e->frames[e->currentFrame].delayMs);
             if (e->frameTimerMs >= static_cast<float>(delay)) {
@@ -532,6 +605,7 @@ bool ImageCache::saveToDownloads(const std::string& rawUrl, std::string& savedPa
     std::string ext = ".jpg";
     if (raw.size() >= 6 && std::memcmp(raw.data(), "GIF8", 4) == 0) ext = ".gif";
     else if (raw.size() >= 4 && raw[0] == 0x89 && raw[1] == 0x50) ext = ".png";
+    else if (isWebp(raw)) ext = ".webp";
     char fname[64];
     std::snprintf(fname, sizeof(fname), "moonsky_%llu%s",
                   static_cast<unsigned long long>(std::time(nullptr)), ext.c_str());

@@ -17,7 +17,8 @@ public:
     static ModerationDecision evaluatePost(const PostView& post,
                                            const UserPreferences& prefs,
                                            const std::string& viewerDid,
-                                           int64_t nowEpoch = 0);
+                                           int64_t nowEpoch = 0,
+                                           bool showAdultWarnings = true);
 
     static bool matchesMutedWord(const PostView& post,
                                  const MutedWord& word,

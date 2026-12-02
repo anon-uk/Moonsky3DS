@@ -191,7 +191,7 @@ void MoonskyApp::renderExploreTop() {
         int idx = std::max(0, std::min<int>(exploreSelectedIdx_, static_cast<int>(searchPosts_.size()) - 1));
         topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
             renderer_, imageCache_, theme_, searchPosts_[idx], topShowcaseScroll_,
-            likePop_.value(), repostPop_.value(), moderationWarningFor(searchPosts_[idx]));
+            likePop_.value(), repostPop_.value(), moderationWarningFor(searchPosts_[idx]), settings_.showExternalPreviews);
         return;
     }
 
@@ -1023,10 +1023,17 @@ void MoonskyApp::renderProfileTop() {
 
     // Banner (y: 22..86)
     renderer_.drawGradientRect(0, 22.0f - sy, Renderer::kTopW, 64.0f, theme_.heroGradTop, theme_.heroGradBottom);
-    CachedImage* ban = imageCache_.getOrRequest(p.banner, 256, false);
+    CachedImage* ban = imageCache_.getOrRequest(p.banner, 384, false);
 #ifdef __3DS__
     if (ban && ban->ready && !ban->frames.empty()) {
-        renderer_.drawTexture(ban->currentImage(), 0, 22.0f - sy, Renderer::kTopW, 64.0f, ban->fadeAlpha);
+        float bannerY = 22.0f - sy;
+        float scale = std::max(Renderer::kTopW / ban->origW, 64.0f / ban->origH);
+        float w = ban->origW * scale;
+        float h = ban->origH * scale;
+        renderer_.pushClip(0.0f, bannerY, Renderer::kTopW, 64.0f);
+        renderer_.drawTexture(ban->currentImage(), (Renderer::kTopW - w) * 0.5f, bannerY + (64.0f - h) * 0.5f,
+                              w, h, ban->fadeAlpha);
+        renderer_.popClip();
     }
 #else
     (void)ban;

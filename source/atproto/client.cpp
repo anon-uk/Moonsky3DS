@@ -196,6 +196,7 @@ void parseFeedItem(const JsonValue& item, std::vector<PostView>& out) {
         const auto& parent = item["reply"]["parent"];
         if (parent.isObject() && parent.has("author")) {
             pv.replyParentAuthorHandle = parent["author"].str("handle");
+            pv.replyParentFollowed = !parent["author"]["viewer"].str("following").empty();
         }
     }
     out.push_back(std::move(pv));
@@ -222,8 +223,14 @@ void flattenThreadParents(const JsonValue& node, std::vector<ThreadItem>& parent
     }
 }
 
-void flattenThreadReplies(const JsonValue& repliesArr, int depth, std::vector<ThreadItem>& out) {
+void flattenThreadReplies(const JsonValue& repliesArr, int depth, std::vector<ThreadItem>& out,
+                          const std::string& sort, bool prioritizeFollowing) {
     if (!repliesArr.isArray() || depth > 5) return;
+    struct Reply {
+        ThreadItem item;
+        const JsonValue* children;
+    };
+    std::vector<Reply> replies;
     for (const auto& rep : repliesArr.asArray()) {
         std::string type = rep.str("$type");
         if (type.find("notFoundPost") != std::string::npos ||
@@ -234,10 +241,23 @@ void flattenThreadReplies(const JsonValue& repliesArr, int depth, std::vector<Th
         ThreadItem ti;
         ti.post = BlueskyClient::parsePostView(rep["post"]);
         ti.depth = depth;
-        out.push_back(std::move(ti));
-        if (rep.has("replies")) {
-            flattenThreadReplies(rep["replies"], depth + 1, out);
-        }
+        replies.push_back({std::move(ti), &rep["replies"]});
+    }
+    if (prioritizeFollowing || sort == "oldest" || sort == "newest") {
+        std::stable_sort(replies.begin(), replies.end(), [&](const Reply& left, const Reply& right) {
+            const auto& a = left.item.post;
+            const auto& b = right.item.post;
+            if (prioritizeFollowing && a.author.isFollowing() != b.author.isFollowing()) {
+                return a.author.isFollowing();
+            }
+            if (sort == "oldest") return a.createdAt < b.createdAt;
+            if (sort == "newest") return a.createdAt > b.createdAt;
+            return false;
+        });
+    }
+    for (auto& reply : replies) {
+        out.push_back(std::move(reply.item));
+        flattenThreadReplies(*reply.children, depth + 1, out, sort, prioritizeFollowing);
     }
 }
 
@@ -845,7 +865,7 @@ bool BlueskyClient::getActorFeeds(const std::string& actor,
 bool BlueskyClient::getPostThread(const std::string& uri,
                                   std::vector<ThreadItem>& out,
                                   std::string& errorOut,
-                                  int depth) {
+                                  int depth, const std::string& sort, bool prioritizeFollowing) {
     out.clear();
     JsonValue res;
     if (!xrpcGet("app.bsky.feed.getPostThread",
@@ -870,7 +890,7 @@ bool BlueskyClient::getPostThread(const std::string& uri,
     out.push_back(std::move(focal));
 
     if (thread.has("replies")) {
-        flattenThreadReplies(thread["replies"], 1, out);
+        flattenThreadReplies(thread["replies"], 1, out, sort, prioritizeFollowing);
     }
     return true;
 }
@@ -1770,11 +1790,146 @@ bool BlueskyClient::removeReaction(const std::string& convoId, const std::string
 }
 
 bool BlueskyClient::setChatAllowIncoming(const std::string& policy, std::string& errorOut) {
-    JsonValue rec = JsonValue::makeObject();
-    rec["$type"] = "chat.bsky.actor.declaration";
+    const char* collection = "chat.bsky.actor.declaration";
+    JsonValue existing;
+    bool found = xrpcGet("com.atproto.repo.getRecord",
+                         {{"repo", session_.did}, {"collection", collection}, {"rkey", "self"}},
+                         existing, errorOut);
+    if (!found && errorOut.find("RecordNotFound") == std::string::npos) return false;
+    errorOut.clear();
+    JsonValue rec = found && existing["value"].isObject() ? existing["value"] : JsonValue::makeObject();
+    rec["$type"] = collection;
     rec["allowIncoming"] = policy;
     StrongRef ref;
-    return putRecord("chat.bsky.actor.declaration", "self", rec, ref, errorOut);
+    return putRecord(collection, "self", rec, ref, errorOut);
+}
+
+bool BlueskyClient::getPrivacyPreference(bool chat, std::string& value, std::string& errorOut) {
+    const char* collection = chat ? "chat.bsky.actor.declaration" : "app.bsky.notification.declaration";
+    const char* field = chat ? "allowIncoming" : "allowSubscriptions";
+    const char* defaultValue = chat ? "following" : "followers";
+    JsonValue result;
+    if (!xrpcGet("com.atproto.repo.getRecord",
+                 {{"repo", session_.did}, {"collection", collection}, {"rkey", "self"}},
+                 result, errorOut)) {
+        if (errorOut.find("RecordNotFound") == std::string::npos) return false;
+        errorOut.clear();
+        value = defaultValue;
+        return true;
+    }
+    value = result["value"].str(field, defaultValue);
+    return true;
+}
+
+bool BlueskyClient::setActivitySubscriptions(const std::string& value, std::string& errorOut) {
+    JsonValue record = JsonValue::makeObject();
+    record["$type"] = "app.bsky.notification.declaration";
+    record["allowSubscriptions"] = value;
+    StrongRef ref;
+    return putRecord("app.bsky.notification.declaration", "self", record, ref, errorOut);
+}
+
+bool BlueskyClient::readOwnProfileRecord(JsonValue& record, std::string& errorOut) {
+    JsonValue result;
+    if (!xrpcGet("com.atproto.repo.getRecord",
+                 {{"repo", session_.did}, {"collection", "app.bsky.actor.profile"}, {"rkey", "self"}},
+                 result, errorOut)) {
+        if (errorOut.find("RecordNotFound") == std::string::npos) return false;
+        errorOut.clear();
+        record = JsonValue::makeObject();
+        return true;
+    }
+    record = std::move(result["value"]);
+    return record.isObject();
+}
+
+bool BlueskyClient::getLoggedOutVisibility(bool& limited, std::string& errorOut) {
+    JsonValue record;
+    if (!readOwnProfileRecord(record, errorOut)) return false;
+    const auto& values = static_cast<const JsonValue&>(record)["labels"]["values"].asArray();
+    limited = std::any_of(values.begin(), values.end(),
+        [](const JsonValue& label) { return label.str("val") == "!no-unauthenticated"; });
+    return true;
+}
+
+bool BlueskyClient::setLoggedOutVisibility(bool limited, std::string& errorOut) {
+    JsonValue record;
+    if (!readOwnProfileRecord(record, errorOut)) return false;
+    constexpr const char* labelValue = "!no-unauthenticated";
+    auto labels = record["labels"]["values"].asArray();
+    labels.erase(std::remove_if(labels.begin(), labels.end(),
+        [&](const JsonValue& label) { return label.str("val") == labelValue; }), labels.end());
+    if (limited) {
+        JsonValue label = JsonValue::makeObject();
+        label["val"] = labelValue;
+        labels.push_back(std::move(label));
+    }
+    record["$type"] = "app.bsky.actor.profile";
+    if (labels.empty()) {
+        record.asObjectMut().erase("labels");
+    } else {
+        record["labels"]["$type"] = "com.atproto.label.defs#selfLabels";
+        record["labels"]["values"] = JsonValue(std::move(labels));
+    }
+    StrongRef ref;
+    return putRecord("app.bsky.actor.profile", "self", record, ref, errorOut);
+}
+
+bool BlueskyClient::listAppPasswords(std::vector<std::string>& names, std::string& errorOut) {
+    JsonValue result;
+    if (!xrpcGet("com.atproto.server.listAppPasswords", {}, result, errorOut)) return false;
+    names.clear();
+    for (const auto& password : result["passwords"].asArray()) {
+        auto name = password.str("name");
+        if (!name.empty()) names.push_back(std::move(name));
+    }
+    return true;
+}
+
+bool BlueskyClient::createAppPassword(const std::string& name, bool allowMessages, std::string& password,
+                                      std::string& errorOut) {
+    JsonValue request = JsonValue::makeObject();
+    request["name"] = name;
+    request["privileged"] = allowMessages;
+    JsonValue result;
+    if (!xrpcPost("com.atproto.server.createAppPassword", request, result, errorOut)) return false;
+    password = result.str("password");
+    return !password.empty();
+}
+
+bool BlueskyClient::revokeAppPassword(const std::string& name, std::string& errorOut) {
+    JsonValue request = JsonValue::makeObject();
+    request["name"] = name;
+    JsonValue result;
+    return xrpcPost("com.atproto.server.revokeAppPassword", request, result, errorOut);
+}
+
+bool BlueskyClient::getNotificationPreferences(JsonValue& out, std::string& errorOut) {
+    JsonValue result;
+    if (!xrpcGet("app.bsky.notification.getPreferences", {}, result, errorOut)) return false;
+    out = std::move(result["preferences"]);
+    if (!out.isObject()) return false;
+    JsonValue chat;
+    std::string chatError;
+    if (xrpcGet("chat.bsky.notification.getPreferences", {}, chat, chatError, true)) {
+        const auto& prefs = static_cast<const JsonValue&>(chat)["preferences"];
+        if (prefs["chat"].isObject()) out["directMessage"] = prefs["chat"];
+        if (prefs["chatRequest"].isObject()) out["messageRequest"] = prefs["chatRequest"];
+    }
+    return true;
+}
+
+bool BlueskyClient::setNotificationPreference(const std::string& key, const JsonValue& pref,
+                                             JsonValue& out, std::string& errorOut) {
+    JsonValue request = JsonValue::makeObject();
+    const bool chat = key == "directMessage" || key == "messageRequest";
+    const std::string field = chat ? (key == "directMessage" ? "chat" : "chatRequest") : key;
+    request[field] = pref;
+    JsonValue result;
+    const char* endpoint = chat ? "chat.bsky.notification.putPreferences" : "app.bsky.notification.putPreferencesV2";
+    if (!xrpcPost(endpoint, request, result, errorOut, chat)) return false;
+    out = std::move(result["preferences"][field]);
+    return out.isObject();
 }
 
 // =========================================================================
@@ -1787,6 +1942,7 @@ bool BlueskyClient::getPreferences(UserPreferences& out, std::string& errorOut) 
 
     out = UserPreferences{};
     rawPreferencesArray_ = res["preferences"];
+    rawPreferencesOwner_ = session_.did;
     if (!rawPreferencesArray_.isArray()) return true;
 
     for (const auto& pref : rawPreferencesArray_.asArray()) {
@@ -1846,6 +2002,10 @@ bool BlueskyClient::getPreferences(UserPreferences& out, std::string& errorOut) 
 }
 
 bool BlueskyClient::putPreferences(const UserPreferences& prefs, std::string& errorOut) {
+    if (session_.did.empty() || rawPreferencesOwner_ != session_.did) {
+        errorOut = "Load your Bluesky preferences before changing them";
+        return false;
+    }
     JsonValue arr = JsonValue::makeArray();
 
     // Preserve unknown pref entries from server
@@ -1921,9 +2081,17 @@ bool BlueskyClient::putPreferences(const UserPreferences& prefs, std::string& er
         arr.push(std::move(p));
     }
 
+    // Preserve fields other Bluesky clients added to the same preference objects.
+    auto existingPref = [&](const std::string& type, bool homeOnly = false) {
+        for (const auto& p : rawPreferencesArray_.asArray()) {
+            if (p.str("$type") == type && (!homeOnly || p.str("feed") == "home")) return p;
+        }
+        return JsonValue::makeObject();
+    };
+
     // Home feed view pref
     {
-        JsonValue p = JsonValue::makeObject();
+        JsonValue p = existingPref("app.bsky.actor.defs#feedViewPref", true);
         p["$type"] = "app.bsky.actor.defs#feedViewPref";
         p["feed"] = "home";
         p["hideReplies"] = prefs.hideReplies;
@@ -1935,7 +2103,7 @@ bool BlueskyClient::putPreferences(const UserPreferences& prefs, std::string& er
 
     // Thread view pref
     {
-        JsonValue p = JsonValue::makeObject();
+        JsonValue p = existingPref("app.bsky.actor.defs#threadViewPref");
         p["$type"] = "app.bsky.actor.defs#threadViewPref";
         p["sort"] = prefs.threadSort;
         p["prioritizeFollowedUsers"] = prefs.prioritizeFollowedUsers;

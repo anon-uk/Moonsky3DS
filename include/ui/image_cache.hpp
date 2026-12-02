@@ -32,7 +32,7 @@ struct CachedImage {
     int texW = 0;
     int texH = 0;
     bool ready = false;
-    bool failed = false;
+    uint64_t retryAtMs = 0;
     bool isAnimated = false;
     float fadeAlpha = 0.0f;
 
@@ -57,10 +57,12 @@ public:
     ~ImageCache();
 
     // Request image/GIF by URL; returns pointer if already GPU-ready, else schedules async download+decode
-    CachedImage* getOrRequest(const std::string& url, int maxDim = 256, bool circularMask = false);
+    CachedImage* getOrRequest(const std::string& url, int maxDim = 256, bool circularMask = false,
+                              const std::string& fallbackUrl = {});
 
     // Must be called each frame on main thread to advance GIF animations & fade-ins
     void update(float dt);
+    void setAnimateGifs(bool enabled) { animateGifs_ = enabled; }
 
     // Free all GPU textures
     void clearGpuCache();
@@ -82,19 +84,24 @@ private:
         int texW = 0;
         int texH = 0;
         std::vector<DecodedFrame> frames;
-        bool ok = false;
+        bool retryable = false;
     };
 
     WorkerQueue& worker_;
     HttpClient* workerHttp_ = nullptr; // Used solely on image worker thread for TLS keep-alive!
     size_t maxEntries_;
+    size_t textureBytes_ = 0;
+    bool animateGifs_ = true;
 
     std::list<std::string> lru_;
     std::unordered_map<std::string, CachedImage*> map_;
     std::unordered_set<std::string> inflight_;
 
     void evictIfNeeded();
+    void evictOldest();
     void freeEntry(CachedImage* e);
+    bool loadDecodedImage(const std::string& url, int maxDim, bool circularMask, DecodedUpload& up);
+    static bool decodeBytes(const std::vector<uint8_t>& raw, int maxDim, bool circularMask, DecodedUpload& up);
     void uploadDecoded(DecodedUpload&& up);
 };
 

@@ -19,9 +19,10 @@ APP_AUTHOR      := Moonsky3DS Contributors
 ICON            := icon.png
 
 BUILD           := build
-SOURCES         := source source/core source/atproto source/ui
+SOURCES         := source source/core source/atproto source/ui \
+                   vendor/libwebp/src/dec vendor/libwebp/src/dsp vendor/libwebp/src/utils
 DATA            := data
-INCLUDES        := include
+INCLUDES        := include vendor/libwebp
 ROMFS           := romfs
 
 #---------------------------------------------------------------------------------
@@ -121,7 +122,7 @@ DEPENDS := $(OFILES:.o=.d)
 
 all: $(OUTPUT).3dsx
 
-$(OUTPUT).3dsx : $(OUTPUT).elf $(_3DSXDEPS)
+$(OUTPUT).3dsx : $(OUTPUT).elf $(_3DSXDEPS) $(wildcard $(TOPDIR)/$(ROMFS)/*)
 
 $(OFILES_SRC) : $(HFILES_BIN)
 

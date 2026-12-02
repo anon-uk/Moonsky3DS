@@ -211,7 +211,7 @@ void MoonskyApp::renderHomeTop() {
     const auto& post = homePosts_[idx];
     topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
         renderer_, imageCache_, theme_, post, topShowcaseScroll_,
-        likePop_.value(), repostPop_.value(), moderationWarningFor(post));
+        likePop_.value(), repostPop_.value(), moderationWarningFor(post), settings_.showExternalPreviews);
 
     // Bottom subtle control hint bar
     renderer_.drawRect(0, Renderer::kTopH - 16.0f, Renderer::kTopW, 16.0f,
@@ -302,7 +302,7 @@ void MoonskyApp::updateThread(float dt, const InputState& in) {
     itemH.reserve(threadItems_.size());
     float totalH = 6.0f;
     for (const auto& ti : threadItems_) {
-        int indent = ti.depth > 0 ? std::min(ti.depth, 3) : 0;
+        int indent = settings_.threadTreeView ? std::clamp(ti.depth, 0, 3) : 0;
         float h = (ti.notFound || ti.blocked)
                       ? 30.0f
                       : M3EComponents::measurePostCardHeight(renderer_, ti.post, Renderer::kBotW - 16.0f - indent * 10.0f, true);
@@ -392,7 +392,7 @@ void MoonskyApp::renderThreadTop() {
     }
     topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
         renderer_, imageCache_, theme_, ti.post, topShowcaseScroll_,
-        likePop_.value(), repostPop_.value(), moderationWarningFor(ti.post));
+        likePop_.value(), repostPop_.value(), moderationWarningFor(ti.post), settings_.showExternalPreviews);
     renderer_.drawRect(0, Renderer::kTopH - 16.0f, Renderer::kTopW, 16.0f, colorScaleAlpha(theme_.surfaceContainer, 0.92f));
     renderer_.drawText("A:Reply  Y:Like  X:Actions/Video  B:Back  C-Stick:Top",
                        Renderer::kTopW * 0.5f, Renderer::kTopH - 13.5f, 0.31f, theme_.onSurfaceVariant, false, true);
@@ -416,7 +416,7 @@ void MoonskyApp::renderThreadBottom() {
             y += 34.0f;
             continue;
         }
-        int indent = ti.depth > 0 ? std::min(ti.depth, 3) : 0;
+        int indent = settings_.threadTreeView ? std::clamp(ti.depth, 0, 3) : 0;
         float h = M3EComponents::measurePostCardHeight(renderer_, ti.post, Renderer::kBotW - 16.0f - indent * 10.0f, true);
         if (y + h >= listTop - 10.0f && y <= listBot + 10.0f) {
             M3EComponents::drawPostCard(renderer_, imageCache_, theme_, ti.post,
@@ -512,7 +512,7 @@ void MoonskyApp::renderBookmarksTop() {
     int idx = std::max(0, std::min<int>(bookmarksSelectedIdx_, static_cast<int>(bookmarks_.size()) - 1));
     topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
         renderer_, imageCache_, theme_, bookmarks_[idx],
-        topShowcaseScroll_, likePop_.value(), repostPop_.value(), "");
+        topShowcaseScroll_, likePop_.value(), repostPop_.value(), "", settings_.showExternalPreviews);
 }
 
 void MoonskyApp::renderBookmarksBottom() {
@@ -737,7 +737,7 @@ void MoonskyApp::renderListDetailTop() {
     if (listDetailTab_ == 0 && !listDetailPosts_.empty()) {
         int idx = std::max(0, std::min<int>(listDetailSel_, static_cast<int>(listDetailPosts_.size()) - 1));
         topShowcaseMaxScroll_ = M3EComponents::drawTopPostShowcase(
-            renderer_, imageCache_, theme_, listDetailPosts_[idx], topShowcaseScroll_, 1.0f, 1.0f, "");
+            renderer_, imageCache_, theme_, listDetailPosts_[idx], topShowcaseScroll_, 1.0f, 1.0f, "", settings_.showExternalPreviews);
     } else if (listDetailTab_ == 1 && !listDetailMembers_.empty()) {
         const auto& a = listDetailMembers_[std::max(0, std::min<int>(listDetailSel_, static_cast<int>(listDetailMembers_.size()) - 1))];
         renderer_.drawRoundedRect(14.0f, 34.0f, Renderer::kTopW - 28.0f, 170.0f, 20.0f, theme_.surfaceContainerLow);
@@ -1117,8 +1117,7 @@ void MoonskyApp::renderMediaLightboxTop() {
     if (lightboxImages_.empty()) return;
 
     const auto& im = lightboxImages_[lightboxIdx_];
-    std::string url = im.fullsizeUrl.empty() ? im.thumbUrl : im.fullsizeUrl;
-    CachedImage* ci = imageCache_.getOrRequest(url, 512, false);
+    CachedImage* ci = imageCache_.getOrRequest(im.fullsizeUrl, 512, false, im.thumbUrl);
 #ifdef __3DS__
     if (ci && ci->ready && !ci->frames.empty()) {
         float srcAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);

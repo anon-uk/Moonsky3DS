@@ -367,7 +367,8 @@ float M3EComponents::measurePostCardHeight(Renderer& r, const PostView& post, fl
 
     float textW = cardW - 46.0f;
     if (!post.text.empty()) {
-        h += r.measureWrappedHeight(post.text, textW, M3ETheme::typography().bodyMedium, compact ? 4 : 10) + 4.0f;
+        h += r.measureWrappedHeight(post.text, textW, r.postTextScale(M3ETheme::typography().bodyMedium),
+                                    compact ? 4 : 10) + 4.0f;
     }
     if (!post.images.empty() || post.video.present || post.external.present || post.quote.present) {
         h += 20.0f; // expressive media/quote chip preview bar on bottom list
@@ -448,7 +449,7 @@ float M3EComponents::drawPostCard(Renderer& r, ImageCache& cache, const M3EColor
         curY += 24.0f;
     } else {
         if (!post.text.empty()) {
-            curY += r.drawWrappedText(post.text, tx, curY, textW, M3ETheme::typography().bodyMedium,
+            curY += r.drawWrappedText(post.text, tx, curY, textW, r.postTextScale(M3ETheme::typography().bodyMedium),
                                       theme.onSurface, 4, &post.facets, theme.linkAccent) + 4.0f;
         }
 
@@ -529,7 +530,7 @@ float M3EComponents::drawPostCard(Renderer& r, ImageCache& cache, const M3EColor
 float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M3EColorScheme& theme,
                                          const PostView& post, float scrollY,
                                          float likePopScale, float repostPopScale,
-                                         const std::string& modWarning) {
+                                         const std::string& modWarning, bool showExternalPreviews) {
     float x = 10.0f;
     float y = 28.0f - scrollY;
     float w = Renderer::kTopW - 20.0f;
@@ -574,7 +575,7 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
         // Full Rich Text post body
         if (!post.text.empty()) {
             curY += r.drawWrappedText(post.text, x + 12.0f, curY, w - 24.0f,
-                                      M3ETheme::typography().bodyLarge, theme.onSurface, 12,
+                                      r.postTextScale(M3ETheme::typography().bodyLarge), theme.onSurface, 12,
                                       &post.facets, theme.linkAccent) + 8.0f;
         }
 
@@ -585,12 +586,13 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
             float gap = 6.0f;
 
             if (cnt == 1) {
-                CachedImage* ci = cache.getOrRequest(post.images[0].thumbUrl, 384, false);
+                const auto& image = post.images[0];
+                CachedImage* ci = cache.getOrRequest(image.thumbUrl, 384, false, image.fullsizeUrl);
                 float srcAspect = 16.0f / 9.0f;
                 if (ci && ci->ready && ci->origW > 0 && ci->origH > 0) {
                     srcAspect = static_cast<float>(ci->origW) / static_cast<float>(ci->origH);
-                } else if (post.images[0].width > 0 && post.images[0].height > 0) {
-                    srcAspect = static_cast<float>(post.images[0].width) / static_cast<float>(post.images[0].height);
+                } else if (image.width > 0 && image.height > 0) {
+                    srcAspect = static_cast<float>(image.width) / static_cast<float>(image.height);
                 }
                 srcAspect = std::max(0.55f, std::min(2.6f, srcAspect));
                 float imgH = std::max(120.0f, std::min(300.0f, availW / srcAspect));
@@ -613,9 +615,11 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
 #else
                 (void)ci;
 #endif
-                if (!post.images[0].alt.empty()) {
-                    r.drawPill(ix + 6.0f, iy + imgH - 16.0f, 28.0f, 13.0f, rgba32(0, 12, 28, 195));
-                    r.drawText("ALT", ix + 20.0f, iy + imgH - 15.0f, 0.28f, rgbHex(0xFFFFFF), true, true);
+                if (!image.alt.empty()) {
+                    float s = r.altBadgeScale();
+                    float badgeY = iy + imgH - 16.0f * s;
+                    r.drawPill(ix + 6.0f, badgeY, 28.0f * s, 13.0f * s, rgba32(0, 12, 28, 195));
+                    r.drawText("ALT", ix + 6.0f + 14.0f * s, badgeY + s, 0.28f * s, rgbHex(0xFFFFFF), true, true);
                 }
                 curY += imgH + 8.0f;
             } else {
@@ -626,7 +630,8 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
                     float iy = curY + (i / 2) * (imgH + gap);
                     r.drawRoundedRect(ix, iy, cellW, imgH, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
 
-                    CachedImage* ci = cache.getOrRequest(post.images[i].thumbUrl, 256, false);
+                    const auto& image = post.images[i];
+                    CachedImage* ci = cache.getOrRequest(image.thumbUrl, 256, false, image.fullsizeUrl);
 #ifdef __3DS__
                     if (ci && ci->ready && !ci->frames.empty()) {
                         float srcAspect = static_cast<float>(ci->origW) / std::max(1, ci->origH);
@@ -642,9 +647,11 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
 #else
                     (void)ci;
 #endif
-                    if (!post.images[i].alt.empty()) {
-                        r.drawPill(ix + 4.0f, iy + imgH - 15.0f, 26.0f, 12.0f, rgba32(0, 12, 28, 190));
-                        r.drawText("ALT", ix + 17.0f, iy + imgH - 14.0f, 0.28f, rgbHex(0xFFFFFF), true, true);
+                    if (!image.alt.empty()) {
+                        float s = r.altBadgeScale();
+                        float badgeY = iy + imgH - 15.0f * s;
+                        r.drawPill(ix + 4.0f, badgeY, 26.0f * s, 12.0f * s, rgba32(0, 12, 28, 190));
+                        r.drawText("ALT", ix + 4.0f + 13.0f * s, badgeY + s, 0.28f * s, rgbHex(0xFFFFFF), true, true);
                     }
                 }
                 curY += ((cnt > 2) ? (imgH * 2.0f + gap) : imgH) + 8.0f;
@@ -689,7 +696,7 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
         // External link card OR live animated Tenor/Giphy GIF embed!
         if (post.external.present) {
             float ew = w - 24.0f;
-            if (post.external.isGif) {
+            if (post.external.isGif && showExternalPreviews) {
                 CachedImage* gi = cache.getOrRequest(post.external.uri, 192, false);
                 if (!gi && !post.external.thumbUrl.empty()) {
                     gi = cache.getOrRequest(post.external.thumbUrl, 256, false);
@@ -722,12 +729,30 @@ float M3EComponents::drawTopPostShowcase(Renderer& r, ImageCache& cache, const M
             } else {
                 r.drawRoundedRect(x + 12.0f, curY, ew, 44.0f, M3ETheme::shapes().medium, theme.surfaceContainerHigh);
                 r.drawRoundedRectOutline(x + 12.0f, curY, ew, 44.0f, M3ETheme::shapes().medium, 1.0f, theme.outlineVariant);
-                r.drawIcon(IconType::Link, x + 26.0f, curY + 22.0f, 14.0f, theme.primary);
+                float textOffset = 40.0f;
+                bool drewThumbnail = false;
+#ifdef __3DS__
+                if (showExternalPreviews && !post.external.thumbUrl.empty()) {
+                    textOffset = 56.0f;
+                    CachedImage* thumbnail = cache.getOrRequest(post.external.thumbUrl, 64);
+                    if (thumbnail) {
+                        const float scale = 32.0f / std::max(thumbnail->origW, thumbnail->origH);
+                        const float dw = thumbnail->origW * scale;
+                        const float dh = thumbnail->origH * scale;
+                        r.drawTexture(thumbnail->currentImage(), x + 34.0f - dw * 0.5f,
+                                      curY + 22.0f - dh * 0.5f, dw, dh, thumbnail->fadeAlpha);
+                        drewThumbnail = true;
+                    }
+                }
+#endif
+                if (!drewThumbnail) {
+                    r.drawIcon(IconType::Link, x + (textOffset + 12.0f) * 0.5f, curY + 22.0f, 14.0f, theme.primary);
+                }
                 r.drawTextTruncated(post.external.title.empty() ? post.external.uri : post.external.title,
-                                    x + 40.0f, curY + 6.0f, ew - 48.0f, M3ETheme::typography().titleMedium,
+                                    x + textOffset, curY + 6.0f, ew - textOffset - 8.0f, M3ETheme::typography().titleMedium,
                                     theme.onSurface, true);
                 r.drawTextTruncated(post.external.description.empty() ? post.external.uri : post.external.description,
-                                    x + 40.0f, curY + 21.0f, ew - 48.0f, M3ETheme::typography().labelSmall,
+                                    x + textOffset, curY + 21.0f, ew - textOffset - 8.0f, M3ETheme::typography().labelSmall,
                                     theme.onSurfaceVariant);
                 curY += 50.0f;
             }
