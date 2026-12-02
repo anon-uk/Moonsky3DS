@@ -39,7 +39,7 @@ public:
 
     // Cache helpers
     static std::string cacheKeyForUrl(const std::string& url);
-    static void clearDiskCache();
+    static bool clearDiskCache();
     static uint64_t getDiskCacheSize();
 };
 

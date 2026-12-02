@@ -898,6 +898,34 @@ void MoonskyApp::renderModerationBottom() {
 // SETTINGS & MATERIAL 3 EXPRESSIVE BLUE THEME CUSTOMIZER + IN-APP UPDATES
 // =========================================================================
 
+void MoonskyApp::refreshSettingsCacheSize() {
+    if (settingsCacheScanPending_ || settingsCacheClearing_) return;
+    settingsCacheScanPending_ = true;
+    imageWorker_.enqueue([this]() {
+        uint64_t bytes = Storage::getDiskCacheSize();
+        imageWorker_.postToMain([this, bytes]() {
+            settingsCacheSize_ = std::to_string(bytes / 1024) + " KB";
+            settingsCacheScanPending_ = false;
+        });
+    });
+}
+
+void MoonskyApp::clearSettingsImageCache() {
+    if (settingsCacheClearing_) return;
+    settingsCacheClearing_ = true;
+    // Queue the clear with image downloads so it cannot race with a cache write.
+    imageWorker_.enqueue([this]() {
+        bool ok = Storage::clearDiskCache();
+        uint64_t bytes = ok ? 0 : Storage::getDiskCacheSize();
+        imageWorker_.postToMain([this, ok, bytes]() {
+            imageCache_.clearGpuCache();
+            settingsCacheSize_ = std::to_string(bytes / 1024) + " KB";
+            settingsCacheClearing_ = false;
+            snackbar_.show(ok ? "Image & GPU cache cleared!" : "Could not clear some disk cache files", !ok);
+        });
+    });
+}
+
 void MoonskyApp::updateSettings(float dt, const InputState& in) {
     (void)dt;
     if (in.pressedB() || (in.tapped && in.tapY < 34.0f && in.tapX < 38.0f)) {
@@ -939,9 +967,7 @@ void MoonskyApp::updateSettings(float dt, const InputState& in) {
                 if (updateInfo_.latestVersion.empty()) checkForAppUpdate(false);
                 break;
             case 5:
-                imageCache_.clearGpuCache();
-                Storage::clearDiskCache();
-                snackbar_.show("Image & GPU cache cleared!");
+                clearSettingsImageCache();
                 break;
             case 6:
                 resetToScreen(AppScreen::Login);
@@ -978,14 +1004,14 @@ void MoonskyApp::renderSettingsTop() {
         renderer_.drawRoundedRect(14.0f + i * 76.0f, 110.0f, 68.0f, 26.0f, 13.0f, swatches[i]);
     }
 
-    uint64_t cacheKb = Storage::getDiskCacheSize() / 1024;
     renderer_.drawRoundedRect(12.0f, 146.0f, Renderer::kTopW - 24.0f, 76.0f, 16.0f, theme_.surfaceContainerLow);
     renderer_.drawText("Display: " + std::string(settings_.wideTopScreen ? "800px Wide Mode" : "400px Standard") +
                        "  ·  Motion: " + M3EMotion::schemeName(settings_.motionScheme),
                        24.0f, 156.0f, M3ETheme::typography().titleMedium, theme_.onSurface, true);
     renderer_.drawText("Hardware: " + std::string(isNew3ds_ ? "New 3DS (804MHz · L2 · Core 2 · H.264)" : "Nintendo 3DS"),
                        24.0f, 174.0f, M3ETheme::typography().labelLarge, theme_.primary);
-    renderer_.drawText("PDS: " + uiSession_.pdsUrl + "  ·  Cache: " + std::to_string(cacheKb) + " KB",
+    renderer_.drawText("PDS: " + uiSession_.pdsUrl + "  ·  Cache: " +
+                       (settingsCacheClearing_ ? "Clearing..." : settingsCacheSize_),
                        24.0f, 192.0f, 0.34f, theme_.onSurfaceVariant);
 }
 
@@ -1000,7 +1026,7 @@ void MoonskyApp::renderSettingsBottom() {
         "Animation: " + M3EMotion::schemeName(settings_.motionScheme),
         std::string("Top Screen: ") + (settings_.wideTopScreen ? "800px Wide" : "400px Standard"),
         updRow,
-        "Clear Image Disk & GPU Cache",
+        settingsCacheClearing_ ? "Clearing Image Cache..." : "Clear Image Disk & GPU Cache",
         "Switch / Add Account",
         "Sign Out @" + uiSession_.handle
     };

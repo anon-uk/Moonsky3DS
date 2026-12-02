@@ -166,13 +166,13 @@ std::string Storage::cacheKeyForUrl(const std::string& url) {
     return cacheDir() + "/" + buf;
 }
 
-void Storage::clearDiskCache() {
+bool Storage::clearDiskCache() {
     auto files = listDirectory(cacheDir(), false);
+    bool ok = true;
     for (const auto& f : files) {
-        if (!f.isDir) {
-            std::remove(f.fullPath.c_str());
-        }
+        if (!f.isDir && std::remove(f.fullPath.c_str()) != 0) ok = false;
     }
+    return ok;
 }
 
 uint64_t Storage::getDiskCacheSize() {

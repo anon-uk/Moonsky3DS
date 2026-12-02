@@ -95,6 +95,7 @@ void MoonskyApp::shutdown() {
 
 void MoonskyApp::pushScreen(AppScreen s) {
     screenStack_.push_back(s);
+    if (s == AppScreen::Settings) refreshSettingsCacheSize();
     topShowcaseScroll_ = 0.0f;
     topShowcaseMaxScroll_ = 0.0f;
     screenSlide_.snap(36.0f);

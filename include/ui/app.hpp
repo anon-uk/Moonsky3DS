@@ -271,6 +271,9 @@ private:
     KineticScroller modScroll_;
     int settingsSelectedIdx_ = 0;
     KineticScroller settingsScroll_;
+    std::string settingsCacheSize_ = "Calculating...";
+    bool settingsCacheScanPending_ = false;
+    bool settingsCacheClearing_ = false;
 
     // ---- Persistence & Bootstrap ----
     void loadLocalState();
@@ -431,6 +434,8 @@ private:
     void renderModerationTop();
     void renderModerationBottom();
 
+    void refreshSettingsCacheSize();
+    void clearSettingsImageCache();
     void updateSettings(float dt, const InputState& in);
     void renderSettingsTop();
     void renderSettingsBottom();

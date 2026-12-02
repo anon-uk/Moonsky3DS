@@ -346,7 +346,7 @@ void ImageCache::clearGpuCache() {
     }
     map_.clear();
     lru_.clear();
-    inflight_.clear();
+    // Pending uploads still own their keys until their main-thread callbacks run.
 }
 
 void ImageCache::evictIfNeeded() {
