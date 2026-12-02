@@ -73,6 +73,7 @@ private:
 
 #ifdef __3DS__
     Thread decodeThread_ = nullptr;
+    std::vector<uint16_t> uploadTiledRgb565_; // Reused by the UI thread between texture uploads.
     C3D_Tex gpuTex_{};
     Tex3DS_SubTexture gpuSubtex_{};
     C2D_Image gpuImage_{};

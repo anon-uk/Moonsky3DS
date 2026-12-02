@@ -296,7 +296,10 @@ void MoonskyApp::onLoginSuccess(const Session& s) {
     snackbar_.show("Welcome, @" + s.handle + "!");
     fetchUserPreferences();
     fetchHomeFeed(false);
-    fetchProfile(s.did, true);
+    // Load the profile when its tab is opened.
+    myProfile_ = {};
+    profilePosts_.clear();
+    ++profileRequestGen_;
     pollUnreadCounts();
 }
 
@@ -342,7 +345,8 @@ void MoonskyApp::switchAccount(size_t idx) {
     saveAccounts();
     uiSession_ = accounts_[idx];
     client_.setSession(accounts_[idx]);
-    homePosts_.clear();
+    clearHomePosts();
+    homeCursor_.clear();
     notifications_.clear();
     convos_.clear();
     bookmarks_.clear();
@@ -357,7 +361,10 @@ void MoonskyApp::signOutCurrent() {
                     [&](const Session& s) { return s.did == curDid; }),
                     accounts_.end());
     saveAccounts();
-    homePosts_.clear();
+    clearHomePosts();
+    homeCursor_.clear();
+    homeLoading_ = false;
+    ++feedRequestGen_;
     notifications_.clear();
     convos_.clear();
     bookmarks_.clear();
@@ -399,11 +406,14 @@ void MoonskyApp::fetchHomeFeed(bool append) {
         activeHomeFeedIdx_ = 0;
     }
     const auto feed = homeFeeds_[activeHomeFeedIdx_];
+    if (append && (homeLoading_ || homeCursor_.empty() || homeCursorFeedId_ != feed.id)) return;
+    if (homeCursorFeedId_ != feed.id) homeCursor_.clear();
     std::string cursor = append ? homeCursor_ : "";
-    loading_ = true;
+    homeLoading_ = true;
     uint32_t gen = ++feedRequestGen_;
 
     worker_.enqueue([this, feed, cursor, append, gen]() {
+        if (gen != feedRequestGen_.load()) return;
         PagedPosts res;
         if (feed.type == "timeline") {
             res = client_.getTimeline(cursor, 25);
@@ -412,15 +422,15 @@ void MoonskyApp::fetchHomeFeed(bool append) {
         } else {
             res = client_.getFeed(feed.uri, cursor, 25);
         }
-        worker_.postToMain([this, res = std::move(res), append, gen]() mutable {
-            if (gen != feedRequestGen_) return; // Discard stale response from switched feed!
-            loading_ = false;
+        worker_.postToMain([this, res = std::move(res), feedId = feed.id, append, gen]() mutable {
+            if (gen != feedRequestGen_.load()) return;
+            homeLoading_ = false;
             if (!res.ok()) {
                 snackbar_.show(res.error, true);
                 return;
             }
             if (!append) {
-                homePosts_.clear();
+                clearHomePosts();
                 homeSelectedIdx_ = 0;
                 homeScroll_.scrollTo(0.0f, true);
                 topShowcaseScroll_ = 0.0f;
@@ -430,7 +440,9 @@ void MoonskyApp::fetchHomeFeed(bool append) {
                     homePosts_.push_back(std::move(p));
                 }
             }
+            extendHomePostLayout();
             homeCursor_ = res.cursor;
+            homeCursorFeedId_ = std::move(feedId);
         });
     });
 }

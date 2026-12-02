@@ -4,6 +4,7 @@
 #include "ui/emoji.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -43,8 +44,9 @@ void safeJpegErrorExit(j_common_ptr cinfo) {
     longjmp(myerr->setjmpBuf, 1);
 }
 
-bool decodeJpegRgba(const uint8_t* data, size_t size, std::vector<uint8_t>& rgba, int& w, int& h) {
-    struct jpeg_decompress_struct cinfo;
+bool decodeJpegRgba(const uint8_t* data, size_t size, int maxDim,
+                    std::vector<uint8_t>& rgba, int& w, int& h) {
+    struct jpeg_decompress_struct cinfo{};
     SafeJpegErr jerr;
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = safeJpegErrorExit;
@@ -58,14 +60,19 @@ bool decodeJpegRgba(const uint8_t* data, size_t size, std::vector<uint8_t>& rgba
         jpeg_destroy_decompress(&cinfo);
         return false;
     }
-    if (cinfo.image_width > 1024 || cinfo.image_height > 1024) {
-        cinfo.scale_num = 1;
-        cinfo.scale_denom = 4;
-    } else if (cinfo.image_width > 512 || cinfo.image_height > 512) {
-        cinfo.scale_num = 1;
-        cinfo.scale_denom = 2;
+    unsigned int maxSide = std::max(cinfo.image_width, cinfo.image_height);
+    if (maxSide > 8192) {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
     }
-    cinfo.out_color_space = JCS_RGB;
+    cinfo.scale_num = 1;
+    cinfo.scale_denom = maxSide > 1024 ? 4 : maxSide > 512 ? 2 : 1;
+    // Use a smaller IDCT output for thumbnails when it still covers the requested size.
+    auto target = static_cast<unsigned int>(std::clamp(maxDim, 1, 512));
+    while (cinfo.scale_denom < 8 && maxSide / (cinfo.scale_denom * 2) >= target) {
+        cinfo.scale_denom *= 2;
+    }
+    cinfo.out_color_space = JCS_EXT_RGBA;
     jpeg_start_decompress(&cinfo);
 
     w = static_cast<int>(cinfo.output_width);
@@ -75,17 +82,9 @@ bool decodeJpegRgba(const uint8_t* data, size_t size, std::vector<uint8_t>& rgba
         return false;
     }
     rgba.resize(static_cast<size_t>(w) * h * 4);
-    std::vector<uint8_t> rowBuf(static_cast<size_t>(w) * 3);
     while (cinfo.output_scanline < cinfo.output_height) {
-        JSAMPROW rowPtr = rowBuf.data();
+        JSAMPROW rowPtr = rgba.data() + static_cast<size_t>(cinfo.output_scanline) * w * 4;
         jpeg_read_scanlines(&cinfo, &rowPtr, 1);
-        uint8_t* dst = rgba.data() + static_cast<size_t>(cinfo.output_scanline - 1) * w * 4;
-        for (int x = 0; x < w; ++x) {
-            dst[x * 4 + 0] = rowBuf[x * 3 + 0];
-            dst[x * 4 + 1] = rowBuf[x * 3 + 1];
-            dst[x * 4 + 2] = rowBuf[x * 3 + 2];
-            dst[x * 4 + 3] = 255;
-        }
     }
     jpeg_finish_decompress(&cinfo);
     jpeg_destroy_decompress(&cinfo);
@@ -169,30 +168,26 @@ int gifReadFn(GifFileType* gif, GifByteType* buf, int count) {
     return avail;
 }
 
-struct RawGifFrame {
-    std::vector<uint8_t> rgba;
-    int delayMs = 100;
-};
-
-bool decodeGifFrames(const uint8_t* data, size_t size, std::vector<RawGifFrame>& outFrames, int& w, int& h) {
+template <typename EmitFrame>
+void decodeGifFrames(const uint8_t* data, size_t size, EmitFrame emitFrame) {
     if (size < 6 || (std::memcmp(data, "GIF87a", 6) != 0 && std::memcmp(data, "GIF89a", 6) != 0)) {
-        return false;
+        return;
     }
     GifMemReader reader{data, size, 0};
     int err = 0;
     GifFileType* gif = DGifOpen(&reader, gifReadFn, &err);
-    if (!gif) return false;
+    if (!gif) return;
 
-    if (DGifSlurp(gif) != GIF_OK || gif->ImageCount <= 0 ||
-        gif->SWidth <= 0 || gif->SHeight <= 0 || gif->SWidth > 1024 || gif->SHeight > 1024) {
+    if (gif->SWidth <= 0 || gif->SHeight <= 0 || gif->SWidth > 1024 || gif->SHeight > 1024 ||
+        DGifSlurp(gif) != GIF_OK || gif->ImageCount <= 0) {
         DGifCloseFile(gif, &err);
-        return false;
+        return;
     }
 
-    w = gif->SWidth;
-    h = gif->SHeight;
+    int w = gif->SWidth;
+    int h = gif->SHeight;
     std::vector<uint8_t> canvas(static_cast<size_t>(w) * h * 4, 0);
-    std::vector<uint8_t> prevCanvas = canvas;
+    std::vector<uint8_t> prevCanvas;
 
     // Cap frames cleanly for smooth 3DS GPU memory usage (skip every Nth frame if very long GIF)
     int maxFrames = 36;
@@ -235,11 +230,8 @@ bool decodeGifFrames(const uint8_t* data, size_t size, std::vector<RawGifFrame>&
         }
 
         if (i % stride == 0) {
-            RawGifFrame rf;
-            rf.rgba = canvas;
             int ms = gcb.DelayTime * 10 * stride;
-            rf.delayMs = (ms < 30) ? 80 : ms;
-            outFrames.push_back(std::move(rf));
+            emitFrame(canvas, w, h, ms < 30 ? 80 : ms);
         }
 
         if (gcb.DisposalMode == DISPOSE_BACKGROUND) {
@@ -254,12 +246,11 @@ bool decodeGifFrames(const uint8_t* data, size_t size, std::vector<RawGifFrame>&
                 }
             }
         } else if (gcb.DisposalMode == DISPOSE_PREVIOUS) {
-            canvas = prevCanvas;
+            canvas.swap(prevCanvas);
         }
     }
 
     DGifCloseFile(gif, &err);
-    return !outFrames.empty();
 }
 #endif
 
@@ -283,6 +274,11 @@ void resizeAndSwizzle(const std::vector<uint8_t>& srcRgba, int srcW, int srcH,
     float cy = outImgH * 0.5f;
     float rad = std::min(cx, cy) - 0.5f;
     uint32_t tilesPerRow = static_cast<uint32_t>(outTexW) / 8;
+    std::array<int, 512> srcColumn;
+    for (int x = 0; x < outImgW; ++x) {
+        float sx = (static_cast<float>(x) + 0.5f) * static_cast<float>(srcW) / static_cast<float>(outImgW) - 0.5f;
+        srcColumn[x] = std::clamp(static_cast<int>(std::round(sx)), 0, srcW - 1);
+    }
 
     for (int y = 0; y < outImgH; ++y) {
         float sy = (static_cast<float>(y) + 0.5f) * static_cast<float>(srcH) / static_cast<float>(outImgH) - 0.5f;
@@ -293,10 +289,7 @@ void resizeAndSwizzle(const std::vector<uint8_t>& srcRgba, int srcW, int srcH,
         uint32_t tileY = dstY >> 3;
 
         for (int x = 0; x < outImgW; ++x) {
-            float sx = (static_cast<float>(x) + 0.5f) * static_cast<float>(srcW) / static_cast<float>(outImgW) - 0.5f;
-            int ix = std::max(0, std::min(srcW - 1, static_cast<int>(std::round(sx))));
-
-            const uint8_t* p = srcRgba.data() + (static_cast<size_t>(iy) * srcW + ix) * 4;
+            const uint8_t* p = srcRgba.data() + (static_cast<size_t>(iy) * srcW + srcColumn[x]) * 4;
             uint8_t r = p[0], g = p[1], b = p[2], a = p[3];
 
             if (circularMask) {
@@ -404,19 +397,16 @@ CachedImage* ImageCache::getOrRequest(const std::string& rawUrl, int maxDim, boo
 #ifdef __3DS__
         if (haveBytes && raw.size() >= 6) {
             if (std::memcmp(raw.data(), "GIF87a", 6) == 0 || std::memcmp(raw.data(), "GIF89a", 6) == 0) {
-                std::vector<RawGifFrame> gifFrames;
-                int w = 0, h = 0;
-                if (decodeGifFrames(raw.data(), raw.size(), gifFrames, w, h)) {
-                    int gifDim = std::min(maxDim, 192); // keep multi-frame animated GIFs crisp & fast
-                    for (const auto& gf : gifFrames) {
+                int gifDim = std::min(maxDim, 192);
+                decodeGifFrames(raw.data(), raw.size(),
+                    [&](const std::vector<uint8_t>& rgba, int w, int h, int delayMs) {
                         DecodedFrame df;
-                        df.delayMs = gf.delayMs;
-                        resizeAndSwizzle(gf.rgba, w, h, gifDim, circularMask,
+                        df.delayMs = delayMs;
+                        resizeAndSwizzle(rgba, w, h, gifDim, circularMask,
                                          up->imgW, up->imgH, up->texW, up->texH, df.tiledAbgr);
                         up->frames.push_back(std::move(df));
-                    }
-                    up->ok = !up->frames.empty();
-                }
+                    });
+                up->ok = !up->frames.empty();
             } else {
                 std::vector<uint8_t> rgba;
                 int w = 0, h = 0;
@@ -424,9 +414,9 @@ CachedImage* ImageCache::getOrRequest(const std::string& rawUrl, int maxDim, boo
                 if (raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47) {
                     dec = decodePngRgba(raw.data(), raw.size(), rgba, w, h);
                 } else if (raw[0] == 0xFF && raw[1] == 0xD8) {
-                    dec = decodeJpegRgba(raw.data(), raw.size(), rgba, w, h);
+                    dec = decodeJpegRgba(raw.data(), raw.size(), maxDim, rgba, w, h);
                 } else {
-                    dec = decodeJpegRgba(raw.data(), raw.size(), rgba, w, h) ||
+                    dec = decodeJpegRgba(raw.data(), raw.size(), maxDim, rgba, w, h) ||
                           decodePngRgba(raw.data(), raw.size(), rgba, w, h);
                 }
                 if (dec) {

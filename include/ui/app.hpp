@@ -14,6 +14,7 @@
 #include "ui/renderer.hpp"
 #include "ui/video_player.hpp"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -84,7 +85,7 @@ private:
     bool relaunchAfterExit_ = false;
     uint64_t lastFrameMs_ = 0;
     float elapsedSec_ = 0.0f;
-    uint32_t feedRequestGen_ = 0;
+    std::atomic<uint32_t> feedRequestGen_{0};
     uint32_t profileRequestGen_ = 0;
     uint32_t searchRequestGen_ = 0;
 
@@ -144,7 +145,10 @@ private:
     std::vector<FeedTabEntry> homeFeeds_;
     int activeHomeFeedIdx_ = 0;
     std::vector<PostView> homePosts_;
+    std::vector<float> homePostOffsets_{6.0f}; // Card starts followed by the end of the list.
     std::string homeCursor_;
+    std::string homeCursorFeedId_;
+    bool homeLoading_ = false;
     int homeSelectedIdx_ = 0;
     KineticScroller homeScroll_;
     float topShowcaseScroll_ = 0.0f;
@@ -329,6 +333,8 @@ private:
 
     // Screen-specific Update + Top/Bottom Render methods
     // (views_feed.cpp)
+    void clearHomePosts();
+    void extendHomePostLayout();
     void updateHome(float dt, const InputState& in);
     void renderHomeTop();
     void renderHomeBottom();

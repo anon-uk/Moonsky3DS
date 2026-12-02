@@ -49,7 +49,8 @@ std::string trimLine(std::string s) {
 void swizzleRgb565ToTex512x256(const uint16_t* src, int w, int h, std::vector<uint16_t>& outTiled) {
     constexpr int kTexW = 512;
     constexpr int kTexH = 256;
-    outTiled.assign(static_cast<size_t>(kTexW) * kTexH, 0u);
+    // Output dimensions are fixed for this playback session, so padding stays zero.
+    outTiled.resize(static_cast<size_t>(kTexW) * kTexH);
     int cw = std::min(w, kTexW);
     int ch = std::min(h, kTexH);
     uint32_t tilesPerRow = kTexW / 8;
@@ -278,11 +279,12 @@ void VideoPlayer::close() {
         C3D_TexDelete(&gpuTex_);
         gpuTexReady_ = false;
     }
+    std::vector<uint16_t>().swap(uploadTiledRgb565_);
 #endif
     hasGpuFrame_ = false;
     {
         std::lock_guard<std::mutex> lk(stateMtx_);
-        pendingTiledRgb565_.clear();
+        std::vector<uint16_t>().swap(pendingTiledRgb565_);
         hasPendingFrame_ = false;
     }
 }
@@ -300,19 +302,19 @@ void VideoPlayer::update(float dt) {
     (void)dt;
 #ifdef __3DS__
     if (!gpuTexReady_) return;
-    std::vector<uint16_t> localBuf;
     int w = 0, h = 0;
     {
         std::lock_guard<std::mutex> lk(stateMtx_);
         if (!hasPendingFrame_) return;
-        localBuf.swap(pendingTiledRgb565_);
+        uploadTiledRgb565_.swap(pendingTiledRgb565_);
         w = pendingW_;
         h = pendingH_;
         hasPendingFrame_ = false;
     }
-    if (!localBuf.empty() && gpuTex_.data) {
-        std::memcpy(gpuTex_.data, localBuf.data(), localBuf.size() * sizeof(uint16_t));
-        GSPGPU_FlushDataCache(gpuTex_.data, localBuf.size() * sizeof(uint16_t));
+    if (!uploadTiledRgb565_.empty() && gpuTex_.data) {
+        size_t bytes = uploadTiledRgb565_.size() * sizeof(uint16_t);
+        std::memcpy(gpuTex_.data, uploadTiledRgb565_.data(), bytes);
+        GSPGPU_FlushDataCache(gpuTex_.data, bytes);
         gpuSubtex_.width = static_cast<u16>(w);
         gpuSubtex_.height = static_cast<u16>(h);
         gpuSubtex_.left = 0.0f;
@@ -425,6 +427,10 @@ void VideoPlayer::decodeLoop() {
     std::vector<uint8_t> tsBytes;
     std::vector<uint8_t> h264Bytes;
     std::vector<uint16_t> tiledFrame;
+    std::vector<size_t> nalStarts;
+    // Keep a small first segment in memory so restart and looping can begin immediately.
+    constexpr size_t kReplayCacheLimit = 1024 * 1024;
+    std::vector<uint8_t> firstSegment;
 
     do {
         restartReq_.store(false);
@@ -434,23 +440,28 @@ void VideoPlayer::decodeLoop() {
         size_t totalNals = 0;
 
         for (size_t sIdx = 0; sIdx < segments.size() && !stopReq_.load() && !restartReq_.load(); ++sIdx) {
-            buffering_.store(true);
-            setStatus("Streaming segment " + std::to_string(sIdx + 1) + "/" + std::to_string(segments.size()));
-            tsBytes.clear();
-            auto sResp = http.downloadBytes(segments[sIdx], tsBytes, 4 * 1024 * 1024, &stopReq_);
-            if (stopReq_.load() || restartReq_.load()) break;
-            if (!sResp.ok() || tsBytes.empty()) continue;
+            bool useCachedSegment = sIdx == 0 && !firstSegment.empty();
+            if (!useCachedSegment) {
+                buffering_.store(true);
+                setStatus("Streaming segment " + std::to_string(sIdx + 1) + "/" + std::to_string(segments.size()));
+                auto sResp = http.downloadBytes(segments[sIdx], tsBytes, 4 * 1024 * 1024, &stopReq_);
+                if (stopReq_.load() || restartReq_.load()) break;
+                if (!sResp.ok() || tsBytes.empty()) continue;
+            }
 
-            demuxMpegTsH264(tsBytes, h264Bytes);
+            demuxMpegTsH264(useCachedSegment ? firstSegment : tsBytes, h264Bytes);
             if (h264Bytes.size() < 8) {
                 setStatus("Segment " + std::to_string(sIdx + 1) + " has no H.264 TS stream");
                 continue;
+            }
+            if (sIdx == 0 && !useCachedSegment && tsBytes.capacity() <= kReplayCacheLimit) {
+                firstSegment.swap(tsBytes);
             }
             buffering_.store(false);
             setStatus("Playing (" + std::to_string(sIdx + 1) + "/" + std::to_string(segments.size()) + ")");
 
             // Walk Annex-B NAL units (00 00 01 or 00 00 00 01)
-            std::vector<size_t> nalStarts;
+            nalStarts.clear();
             for (size_t i = 0; i + 4 < h264Bytes.size(); ++i) {
                 if (h264Bytes[i] == 0x00 && h264Bytes[i + 1] == 0x00) {
                     if (h264Bytes[i + 2] == 0x01) {

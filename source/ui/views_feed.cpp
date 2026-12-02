@@ -27,6 +27,18 @@ int findSelectedForScroll(const std::vector<float>& itemY, const std::vector<flo
 // HOME & PINNED FEEDS / LISTS
 // =========================================================================
 
+void MoonskyApp::clearHomePosts() {
+    homePosts_.clear();
+    homePostOffsets_.resize(1);
+}
+
+void MoonskyApp::extendHomePostLayout() {
+    for (size_t i = homePostOffsets_.size() - 1; i < homePosts_.size(); ++i) {
+        float height = M3EComponents::measurePostCardHeight(renderer_, homePosts_[i], Renderer::kBotW - 16.0f, true);
+        homePostOffsets_.push_back(homePostOffsets_.back() + height + 6.0f);
+    }
+}
+
 void MoonskyApp::updateHome(float dt, const InputState& in) {
     // Switch pinned feeds with L / R
     if (in.pressedL() && !homeFeeds_.empty()) {
@@ -42,17 +54,7 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
     constexpr float listBot = Renderer::kBotH - 40.0f;
     float viewH = listBot - listTop;
 
-    std::vector<float> itemY;
-    std::vector<float> itemH;
-    itemY.reserve(homePosts_.size());
-    itemH.reserve(homePosts_.size());
-    float totalH = 6.0f;
-    for (const auto& p : homePosts_) {
-        float h = M3EComponents::measurePostCardHeight(renderer_, p, Renderer::kBotW - 16.0f, true);
-        itemY.push_back(totalH);
-        itemH.push_back(h);
-        totalH += h + 6.0f;
-    }
+    float totalH = homePostOffsets_.back();
     if (!homeCursor_.empty()) totalH += 36.0f;
     homeScroll_.setBounds(totalH, viewH);
 
@@ -93,7 +95,11 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
     if (std::fabs(in.cpadY) > 0.01f) {
         homeScroll_.scrollBy(-in.cpadY * 290.0f * dt);
         if (!homePosts_.empty()) {
-            int synced = findSelectedForScroll(itemY, itemH, homeScroll_.offset());
+            // The next card starts 6 px after the current card ends.
+            float focus = homeScroll_.offset() + 28.0f;
+            auto firstEnd = homePostOffsets_.begin() + 1;
+            auto end = std::lower_bound(firstEnd, homePostOffsets_.end() - 1, focus + 2.0f);
+            int synced = static_cast<int>(end - firstEnd);
             if (synced != homeSelectedIdx_) {
                 homeSelectedIdx_ = synced;
                 topShowcaseScroll_ = 0.0f;
@@ -122,14 +128,14 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
         if (in.navDown && homeSelectedIdx_ + 1 < static_cast<int>(homePosts_.size())) {
             homeSelectedIdx_++;
             topShowcaseScroll_ = 0.0f;
-            homeScroll_.ensureVisible(itemY[homeSelectedIdx_], itemY[homeSelectedIdx_] + itemH[homeSelectedIdx_]);
+            homeScroll_.ensureVisible(homePostOffsets_[homeSelectedIdx_], homePostOffsets_[homeSelectedIdx_ + 1] - 6.0f);
         } else if (in.navUp && homeSelectedIdx_ > 0) {
             homeSelectedIdx_--;
             topShowcaseScroll_ = 0.0f;
-            homeScroll_.ensureVisible(itemY[homeSelectedIdx_], itemY[homeSelectedIdx_] + itemH[homeSelectedIdx_]);
+            homeScroll_.ensureVisible(homePostOffsets_[homeSelectedIdx_], homePostOffsets_[homeSelectedIdx_ + 1] - 6.0f);
         }
         // Auto paginate near bottom
-        if (!loading_ && !homeCursor_.empty() &&
+        if (!homeLoading_ && !homeCursor_.empty() &&
             (homeSelectedIdx_ + 3 >= static_cast<int>(homePosts_.size()) ||
              homeScroll_.offset() + viewH >= totalH - 60.0f)) {
             fetchHomeFeed(true);
@@ -139,23 +145,24 @@ void MoonskyApp::updateHome(float dt, const InputState& in) {
     // Tap on post card or Load More button
     if (in.tapped && in.tapY >= listTop && in.tapY < listBot) {
         float contentY = in.tapY - listTop + homeScroll_.offset();
-        for (size_t i = 0; i < homePosts_.size(); ++i) {
-            if (contentY >= itemY[i] && contentY <= itemY[i] + itemH[i]) {
-                touchRipple_.trigger(in.tapX, in.tapY, 44.0f);
-                if (homeSelectedIdx_ == static_cast<int>(i)) {
-                    if (!moderationWarningFor(homePosts_[i]).empty() && !homePosts_[i].moderationRevealed) {
-                        homePosts_[i].moderationRevealed = true;
-                    } else {
-                        openThread(homePosts_[i].uri);
-                    }
+        auto nextCard = std::upper_bound(homePostOffsets_.begin(), homePostOffsets_.end(), contentY);
+        if (nextCard != homePostOffsets_.begin() && nextCard != homePostOffsets_.end() &&
+            contentY <= *nextCard - 6.0f) {
+            size_t i = static_cast<size_t>(nextCard - homePostOffsets_.begin() - 1);
+            touchRipple_.trigger(in.tapX, in.tapY, 44.0f);
+            if (homeSelectedIdx_ == static_cast<int>(i)) {
+                if (!moderationWarningFor(homePosts_[i]).empty() && !homePosts_[i].moderationRevealed) {
+                    homePosts_[i].moderationRevealed = true;
                 } else {
-                    homeSelectedIdx_ = static_cast<int>(i);
-                    topShowcaseScroll_ = 0.0f;
+                    openThread(homePosts_[i].uri);
                 }
-                return;
+            } else {
+                homeSelectedIdx_ = static_cast<int>(i);
+                topShowcaseScroll_ = 0.0f;
             }
+            return;
         }
-        if (!homeCursor_.empty() && contentY > totalH - 38.0f && !loading_) {
+        if (!homeCursor_.empty() && contentY > totalH - 38.0f && !homeLoading_) {
             fetchHomeFeed(true);
         }
     }
@@ -182,10 +189,10 @@ void MoonskyApp::renderHomeTop() {
     int safeFeedIdx = homeFeeds_.empty() ? 0 : std::max(0, std::min(activeHomeFeedIdx_, static_cast<int>(homeFeeds_.size()) - 1));
     std::string feedName = homeFeeds_.empty() ? "Home" : homeFeeds_[safeFeedIdx].label;
     M3EComponents::drawStatusBar(renderer_, theme_, "Moonsky · " + feedName,
-                                 uiSession_.handle, isNew3ds_, loading_);
+                                 uiSession_.handle, isNew3ds_, homeLoading_);
 
     if (homePosts_.empty()) {
-        if (loading_) {
+        if (homeLoading_) {
             renderer_.drawMorphingLoader(Renderer::kTopW * 0.5f, 118.0f, 18.0f, loader_, theme_.primary);
             renderer_.drawText("Loading " + feedName + "...", Renderer::kTopW * 0.5f, 148.0f,
                                M3ETheme::typography().titleMedium, theme_.onSurfaceVariant, true, true);
@@ -230,7 +237,7 @@ void MoonskyApp::renderHomeBottom() {
     renderer_.drawCircle(Renderer::kBotW - 17.0f, 15.5f, 11.5f, theme_.primaryContainer);
     renderer_.drawIcon(IconType::Refresh, Renderer::kBotW - 17.0f, 15.5f, 11.0f, theme_.onPrimaryContainer);
 
-    if (loading_) {
+    if (homeLoading_) {
         float prog = 0.35f + 0.35f * (0.5f + 0.5f * std::sin(elapsedSec_ * 2.2f));
         renderer_.drawWavyProgress(0.0f, 30.5f, Renderer::kBotW, prog, elapsedSec_ * 4.5f,
                                    theme_.surfaceContainerHighest, theme_.primary);
@@ -248,21 +255,23 @@ void MoonskyApp::renderHomeBottom() {
         renderer_.drawMorphingLoader(Renderer::kBotW * 0.5f, py, 8.0f, loader_, theme_.primary);
     }
 
-    float y = listTop + 6.0f - homeScroll_.offset();
-    for (size_t i = 0; i < homePosts_.size(); ++i) {
-        float estH = M3EComponents::measurePostCardHeight(renderer_, homePosts_[i], Renderer::kBotW - 16.0f, true);
-        if (y + estH >= listTop - 10.0f && y <= listBot + 10.0f) {
-            M3EComponents::drawPostCard(renderer_, imageCache_, theme_, homePosts_[i],
-                                        8.0f, y, Renderer::kBotW - 16.0f,
-                                        static_cast<int>(i) == homeSelectedIdx_, 0,
-                                        moderationWarningFor(homePosts_[i]));
-        }
-        y += estH + 6.0f;
+    float scroll = homeScroll_.offset();
+    auto firstEnd = homePostOffsets_.begin() + 1;
+    auto visibleEnd = std::lower_bound(firstEnd, homePostOffsets_.end(), scroll - 10.0f + 6.0f);
+    size_t first = static_cast<size_t>(visibleEnd - firstEnd);
+    for (size_t i = first; i < homePosts_.size(); ++i) {
+        float y = listTop + homePostOffsets_[i] - scroll;
+        if (y > listBot + 10.0f) break;
+        M3EComponents::drawPostCard(renderer_, imageCache_, theme_, homePosts_[i],
+                                    8.0f, y, Renderer::kBotW - 16.0f,
+                                    static_cast<int>(i) == homeSelectedIdx_, 0,
+                                    moderationWarningFor(homePosts_[i]));
     }
 
+    float y = listTop + homePostOffsets_.back() - scroll;
     if (!homeCursor_.empty() && y <= listBot + 20.0f) {
         M3EComponents::drawButton(renderer_, theme_, Rect{70.0f, y + 2.0f, 180.0f, 26.0f},
-                                  loading_ ? "Loading..." : "Load More Posts", ButtonStyle::Tonal);
+                                  homeLoading_ ? "Loading..." : "Load More Posts", ButtonStyle::Tonal);
     }
 
     renderer_.popClip();
@@ -1198,7 +1207,8 @@ void MoonskyApp::renderVideoPlayerTop() {
                               dw, dh, 1.0f);
     } else {
         // Show video thumbnail while HLS stream buffers
-        CachedImage* thumb = imageCache_.getOrRequest(videoPlayer_.video().thumbnailUrl, 256, false);
+        // Reuse the thumbnail texture requested by the post showcase.
+        CachedImage* thumb = imageCache_.getOrRequest(videoPlayer_.video().thumbnailUrl, 384, false);
         if (thumb && thumb->ready && !thumb->frames.empty()) {
             float srcAspect = static_cast<float>(thumb->origW) / std::max(1, thumb->origH);
             float dstAspect = Renderer::kTopW / Renderer::kTopH;
